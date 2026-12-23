@@ -10,6 +10,9 @@ html,body{height:100%;overflow:hidden}
 body{font-family:"Kaiti SC",STKaiti,KaiTi,"PingFang SC","Microsoft YaHei",serif;background:#5b4636;color:#3a2a1c;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}
 .bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center;padding:10px}
 .gap{width:18px}
+#models{gap:6px;padding-top:0}
+.tool{display:flex;flex-direction:column;align-items:center;font-size:17px;padding:2px 6px;min-width:62px}
+.tool canvas{display:block;width:46px;height:46px;background:none;box-shadow:none;cursor:pointer}
 button{font:inherit;font-size:22px;font-weight:bold;border:3px solid transparent;border-radius:14px;padding:6px 16px;background:#f3e9d2;color:#3a2a1c;cursor:pointer}
 button.on{border-color:#ffb300;background:#fff8e1}
 .color{width:50px;height:50px;border-radius:50%;padding:0;border:4px solid #f3e9d2}
@@ -20,16 +23,18 @@ canvas{display:block;width:100%;height:100%;border-radius:8px;background:#f7f1e1
 </head>
 <body>
 <div class="bar" id="tools"></div>
+<div class="bar" id="models"></div>
 <main><canvas id="c"></canvas></main>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const cv = $("c"), g = cv.getContext("2d");
+const cv = $("c"); let g = cv.getContext("2d");
 const INKS = [["浓墨","#141414"],["淡墨","#7d7d78"],["朱红","#c8321e"],["花青","#1f5f8b"],["草绿","#4f7d3a"],["藤黄","#e0a100"],["胭脂","#c94f7c"]];
 const SIZES = [["细笔",12],["中笔",30],["大笔",64]];
 const PAPER = "#f7f1e1";
-let color = INKS[0][1], size = 30, mode = "brush", bleeds = [], history = [], strokes = new Map(), d = 1;
+const SCALE = { 12:.6, 30:1, 64:1.7 };
+let color = INKS[0][1], size = 30, model = -1, bleeds = [], history = [], strokes = new Map(), d = 1;
 const rand = (a,b) => a + Math.random()*(b-a);
 
 /* ---------- 墨迹 ---------- */
@@ -60,16 +65,80 @@ function segment(s, x, y){
   if (Math.random() < .25) bleed(x + rand(-w,w)*.3, y + rand(-w,w)*.3, w*.4);
   s.x = x; s.y = y; s.w = w;
 }
-// 印一朵梅花
-function plum(x, y){
-  const r = size*.55 + 8, turn = rand(0,7);
-  for (let i = 0; i < 5; i++){
-    const a = turn + i*Math.PI*2/5;
-    blot(x + Math.cos(a)*r*.75, y + Math.sin(a)*r*.75, r*.62, .55);
-  }
-  blot(x, y, r*.3, .9, "#3a1a0a");
-  for (let i = 0; i < 7; i++){ const a = rand(0,7); blot(x+Math.cos(a)*r*.55, y+Math.sin(a)*r*.55, 2.5, .9, "#3a1a0a"); }
-  bleed(x, y, r);
+/* ---------- 山水模型：原点在底部中间，点一下放一个 ---------- */
+function stroke(pts, w, a = .85, c = color){   // pts: 起点，之后每两个点是一段曲线
+  g.globalAlpha = a; g.strokeStyle = c; g.lineWidth = w; g.lineCap = g.lineJoin = "round";
+  g.beginPath(); g.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 4) g.quadraticCurveTo(pts[i], pts[i+1], pts[i+2], pts[i+3]);
+  g.stroke(); g.globalAlpha = 1;
+}
+function shape(pts, a = .85, c = color){
+  g.globalAlpha = a; g.fillStyle = c; g.beginPath(); g.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i], pts[i+1]);
+  g.closePath(); g.fill(); g.globalAlpha = 1;
+}
+function leaf(x, y, angle, len, w, a = .8){
+  g.save(); g.translate(x,y); g.rotate(angle); g.globalAlpha = a; g.fillStyle = color;
+  g.beginPath(); g.moveTo(0,0); g.quadraticCurveTo(len*.4,-w, len,0); g.quadraticCurveTo(len*.4,w, 0,0); g.fill(); g.restore();
+}
+function peak(x, w, h, a){
+  const pts = [x-w, 0];
+  for (let i = 1; i < 10; i++){ const k = i/10, up = 1 - Math.abs(k-.5)*2; pts.push(x-w+2*w*k, -h*Math.pow(up,1.2) + rand(-7,7)); }
+  pts.push(x+w, 0);
+  const gr = g.createLinearGradient(0,-h,0,0); gr.addColorStop(0, color); gr.addColorStop(1, color+"00");
+  shape(pts, a, gr);
+  g.globalAlpha = a*.8; g.strokeStyle = color; g.lineWidth = 2.5; g.beginPath();
+  for (let i = 2; i < pts.length-2; i += 2) g.lineTo(pts[i], pts[i+1]);
+  g.stroke(); g.globalAlpha = 1;
+  for (let i = 0; i < 22; i++){ const u = rand(-.5,.5); blot(x+u*w, -h*(1-Math.abs(u)*1.9)*rand(.55,.95), rand(2,5), a*.6); }
+}
+const MODELS = [
+  ["山", () => { peak(-60,80,95,.45); peak(50,95,120,.5); peak(-5,100,160,.8); }],
+  ["水", () => { for (let i = 0; i < 6; i++){ const y = -i*13, x = rand(-40,40), w = rand(45,100);
+      stroke([x-w,y, x-w/2,y-9, x,y, x+w/2,y+9, x+w,y], 2.2, .6); } }],
+  ["松树", () => { stroke([0,0, -14,-55, 6,-100, 22,-135, 4,-168], 13, .8); stroke([2,-75, -30,-88, -52,-84], 5); stroke([10,-120, 38,-128, 60,-118], 5);
+      for (const [x,y] of [[-52,-88],[-28,-100],[60,-122],[34,-136],[4,-174],[-20,-148],[22,-166]])
+        for (let i = 0; i < 17; i++){ const a = Math.PI + i*Math.PI/16; stroke([x,y, x+Math.cos(a)*14,y+Math.sin(a)*9, x+Math.cos(a)*29,y+Math.sin(a)*18], 1.4, .75); } }],
+  ["柳树", () => { stroke([0,0, 14,-60, -4,-105, -16,-130, -6,-150], 12, .8);
+      for (let i = 0; i < 15; i++){ const tx = -75 + i*11 + rand(-5,5), ty = rand(-75,-35), top = -150 - rand(0,30);
+        stroke([-6,-145, tx*.7,top-20, tx,ty], 1.4, .6);
+        for (let k = .5; k < 1; k += .09){ const u = 1-k; leaf(u*u*-6 + 2*u*k*tx*.7 + k*k*tx, u*u*-145 + 2*u*k*(top-20) + k*k*ty, rand(.9,2.2), 11, 3, .65); } } }],
+  ["竹子", () => { for (const [x,h,a] of [[-28,170,.85],[8,205,.7],[38,135,.55]]){
+        for (let y = 0; y < h; y += 34){ stroke([x+y*.06,-y, x+y*.06+1,-y-15, x+(y+30)*.06,-y-30], 8, a); stroke([x+(y+32)*.06-6,-y-32, x+(y+32)*.06,-y-30, x+(y+32)*.06+6,-y-32], 2.5, a); }
+        for (const y of [h*.55, h*.8, h]) for (let i = 0; i < 4; i++) leaf(x+y*.06, -y, rand(-.5,1.2) + (i%2 ? Math.PI-.9 : 0), rand(34,52), 7, a); } }],
+  ["梅花", () => { stroke([-70,0, -40,-30, -8,-42, 30,-50, 52,-92], 7); stroke([-8,-42, -12,-75, 10,-100], 4);
+      for (const [x,y] of [[52,-92],[10,-100],[30,-52],[-14,-72],[-40,-28]]){ const c = color; color = "#c8321e";
+        for (let i = 0; i < 5; i++) blot(x+Math.cos(i*1.257)*8, y+Math.sin(i*1.257)*8, 8, .65);
+        color = c; blot(x, y, 3.5, .9, "#3a1a0a"); } }],
+  ["行人", () => { shape([-4,-58, 12,-56, 20,-8, -18,-8], .8); stroke([-6,-10, -8,-4, -12,0], 4); stroke([8,-10, 10,-4, 8,0], 4);
+      blot(3,-65,9,.95); shape([-19,-68, 3,-86, 25,-68, 3,-72], .95);
+      stroke([2,-50, 16,-42, 26,-44], 5); stroke([28,-72, 27,-36, 26,0], 2.5); }],
+  ["房子", () => { shape([-58,0, -58,-52, 58,-52, 58,0], .08); for (const x of [-58,58]) stroke([x,0, x,-26, x,-52], 3);
+      stroke([-66,0, 0,2, 66,0], 3.5);
+      shape([-80,-48, -50,-88, 50,-88, 80,-48, 56,-55, -56,-55], .85);
+      stroke([-58,-90, 0,-84, 58,-90], 5);
+      for (let x = -40; x <= 40; x += 16) stroke([x*.8,-84, x,-70, x*1.25,-56], 1.5, .5, "#f7f1e1");
+      shape([-14,0, -14,-36, 12,-36, 12,0], .75);
+      for (const x of [-44,26]){ stroke([x,-36, x+9,-36, x+18,-36],2); stroke([x,-20, x+9,-20, x+18,-20],2); for (const u of [0,9,18]) stroke([x+u,-36, x+u,-28, x+u,-20],2); } }],
+  ["亭子", () => { stroke([-60,0, 0,1, 60,0], 7); for (const x of [-40,-14,14,40]) stroke([x,0, x,-32, x,-64], 4);
+      shape([-72,-64, -36,-76, 0,-118, 36,-76, 72,-64, 48,-62, -48,-62], .85);
+      stroke([-72,-64, -62,-66, -76,-78], 3); stroke([72,-64, 62,-66, 76,-78], 3); blot(0,-122,6,.95);
+      stroke([-40,-22, 0,-22, 40,-22], 2.5); }],
+  ["小桥", () => { stroke([-100,0, 0,-90, 100,0], 9); stroke([-100,-20, 0,-112, 100,-20], 3);
+      for (let k = .1; k < .95; k += .133){ const x = -100+200*k, y = -180*k*(1-k); stroke([x,y, x,y-10, x,y-21], 2.5); }
+      stroke([-52,4, 0,-52, 52,4], 3, .5); }],
+  ["小船", () => { stroke([-70,-18, -50,0, 0,0, 50,0, 74,-20], 6); shape([-68,-17, -44,-2, 48,-2, 72,-19, 0,-12], .7);
+      stroke([-24,-13, -6,-42, 18,-13], 4); shape([30,-12, 36,-36, 46,-12], .85); blot(36,-41,6,.95); shape([23,-43, 36,-55, 49,-43], .95);
+      stroke([40,-30, 62,-20, 92,8], 2); stroke([-85,8, -20,4, 30,9, 60,13, 95,8], 1.8, .4); }],
+  ["飞鸟", () => { for (const [x,y,s] of [[-40,-20,1],[8,-42,1.25],[46,-12,.8]])
+        stroke([x-22*s,y-4*s, x-10*s,y-14*s, x,y, x+10*s,y-14*s, x+22*s,y-4*s], 3.2*s, .85); }],
+  ["云", () => { for (let i = 0; i < 22; i++) blot(rand(-75,75), rand(-42,-14), rand(16,32), .07);
+      for (const [x,y] of [[-48,-26],[6,-36],[52,-22]]) stroke([x-24,y+8, x-20,y-18, x+4,y-14, x+24,y-8, x+12,y+4, x+2,y+10, x-2,y-1], 2, .45); }],
+  ["红日", () => { blot(0,-36,44,.85,"#d8432a"); blot(0,-36,56,.15,"#e8703a"); }]
+];
+// 在 (x,y) 放一个模型；k 是大小
+function place(i, x, y, k){
+  g.save(); g.translate(x,y); g.scale(k,k); MODELS[i][1](); g.restore();
 }
 
 /* ---------- 声音：轻轻的水滴声 ---------- */
@@ -91,7 +160,7 @@ cv.addEventListener("pointerdown", e => {
   e.preventDefault(); cv.setPointerCapture && e.isTrusted && cv.setPointerCapture(e.pointerId);
   remember(); drop();
   const [x,y] = pos(e);
-  if (mode === "plum"){ plum(x,y); return; }
+  if (model >= 0){ place(model, x, y, SCALE[size]); return; }
   const hairs = Array.from({length:14}, () => { const a = rand(0,7), r = rand(.3,.62); return { x:Math.cos(a)*r, y:Math.sin(a)*r }; });
   strokes.set(e.pointerId, { x, y, w:size*.8, hairs });
   blot(x, y, size*.45, .6); bleed(x, y, size*.5);
@@ -107,8 +176,7 @@ function pick(group, b){ document.querySelectorAll("."+group).forEach(x => x.cla
 const gap = () => { const s = document.createElement("span"); s.className = "gap"; $("tools").appendChild(s); };
 INKS.forEach(([name, c], i) => { const b = button("", b => { color = c; pick("color", b); }, "color" + (i ? "" : " on")); b.style.background = c; b.title = name; });
 gap();
-SIZES.forEach(([name, v]) => button(name, b => { size = v; mode = "brush"; pick("pen", b); }, "pen" + (v === 30 ? " on" : "")));
-button("🌸 梅花", b => { mode = "plum"; pick("pen", b); }, "pen");
+SIZES.forEach(([name, v]) => button(name.replace("笔",""), b => { size = v; pick("len", b); }, "len" + (v === 30 ? " on" : "")));
 gap();
 button("↩ 撤销", () => { const img = history.pop(); if (img){ bleeds = []; g.putImageData(img, 0, 0); } });
 button("📄 换纸", () => { remember(); bleeds = []; g.clearRect(0,0,cv.width,cv.height); drop(); });
@@ -118,6 +186,20 @@ button("💾 保存", () => {
   const a = document.createElement("a"); a.href = out.toDataURL("image/png"); a.download = "我的水墨画.png"; a.click();
 });
 button("🔊 声音开", b => { soundOn = !soundOn; b.textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; });
+
+function toolButton(label, i){
+  const b = document.createElement("button"), icon = document.createElement("canvas");
+  b.className = "tool" + (i < 0 ? " on" : ""); icon.width = icon.height = 96;
+  const paint = g, keepColor = color; g = icon.getContext("2d");
+  if (i < 0){ color = "#141414"; g.scale(.5,.5); stroke([30,160, 60,60, 110,100, 150,130, 166,36], 24, .85); }
+  else { g.translate(48, i >= 11 ? 70 : 86); g.scale(.43,.43); MODELS[i][1](); }
+  g = paint; color = keepColor;
+  b.append(icon, label);
+  b.onclick = () => { model = i; pick("tool", b); };
+  $("models").appendChild(b);
+}
+toolButton("毛笔", -1);
+MODELS.forEach(([name], i) => toolButton(name, i));
 
 function resize(){
   const keep = document.createElement("canvas"); keep.width = cv.width; keep.height = cv.height;
