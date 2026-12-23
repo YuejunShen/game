@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>轻轻打气球</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#23382b;user-select:none;-webkit-user-select:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.top{position:fixed;left:0;right:0;top:0;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px 24px;padding:12px;pointer-events:none}
+.stat{font-size:26px;font-weight:bold;background:#ffffffcc;border-radius:18px;padding:4px 18px}
+.stat b{font-size:38px;color:#c2410c}
+button{font:inherit;font-size:24px;font-weight:bold;border:0;border-radius:16px;padding:12px 30px;background:#2f7d4f;color:#fff;cursor:pointer;box-shadow:0 4px 0 #0003;pointer-events:auto}
+#overlay{position:fixed;inset:0;background:#1d3a2d88;display:flex;align-items:center;justify-content:center;padding:16px}
+#overlay.hide{display:none}
+.card{background:#fffdf4;border-radius:24px;padding:30px;text-align:center;max-width:460px}
+.card h1{font-size:40px;margin-bottom:14px;color:#b83280}
+.card p{font-size:23px;line-height:1.7;margin-bottom:18px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="top">
+  <span class="stat">第 <b id="level">1</b> 关</span>
+  <span class="stat">气球 <b id="count">0</b> / <span id="goal">10</span></span>
+  <button id="sound">🔊 声音开</button>
+</div>
+<div id="overlay"><div class="card"><h1 id="title">轻轻打气球</h1><p id="text">点一下气球，小星星就会飞过去。<br>没有时间限制，打不中也没关系。</p><button id="go">开始</button></div></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d");
+const COLORS = ["#ef5350","#ffb300","#66bb6a","#42a5f5","#ab47bc","#ff7fb0"];
+let W = 0, H = 0, R = 55, balloons = [], shots = [], bits = [], level = 1, popped = 0, playing = false, last = 0;
+try { level = +localStorage.getItem("balloonLevel") || 1; } catch(e){}
+const goalOf = l => Math.min(10 + (l-1)*2, 30);
+const rand = (a,b) => a + Math.random()*(b-a);
+
+function balloon(y){
+  return { x:rand(R, W-R), y, color:COLORS[Math.random()*COLORS.length|0], phase:rand(0,7), v:rand(28,42) + Math.min(level,8)*2 };
+}
+function fill(){
+  const n = Math.max(4, Math.min(8, W/170|0));
+  balloons = Array.from({length:n}, (_,i) => balloon(H*.3 + i*H*.8/n));
+}
+
+/* ---------- 声音 ---------- */
+let ac = null, soundOn = true;
+function tone(freq, at=0, dur=.3, vol=.1){
+  if (!soundOn) return;
+  const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+  if (!ac) ac = new A(); if (ac.state === "suspended") ac.resume();
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime + at;
+  o.frequency.value = freq;
+  v.gain.setValueAtTime(.0001,t); v.gain.exponentialRampToValueAtTime(vol,t+.02); v.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t+dur+.05);
+}
+
+/* ---------- 游戏 ---------- */
+function hud(){ $("level").textContent = level; $("count").textContent = popped; $("goal").textContent = goalOf(level); }
+function start(){
+  popped = 0; shots = []; bits = []; fill(); hud(); playing = true; $("overlay").classList.add("hide"); tone(660);
+}
+function shoot(x, y){
+  if (!playing || shots.length >= 4) return;
+  // 点在气球附近就自动瞄准它
+  let target = null, best = R*1.6;
+  for (const b of balloons){ const d = Math.hypot(b.x-x, b.y-y); if (d < best && !shots.some(s => s.target === b)){ best = d; target = b; } }
+  shots.push({ x:W/2, y:H-40, tx:x, ty:y, target });
+  tone(520, 0, .12, .06);
+}
+function pop(i){
+  const b = balloons[i];
+  for (let k = 0; k < 18; k++){ const a = k*Math.PI/9; bits.push({ x:b.x, y:b.y, vx:Math.cos(a)*rand(60,170), vy:Math.sin(a)*rand(60,170), life:1, color:k%3 ? b.color : "#ffe066" }); }
+  balloons[i] = balloon(H + R*2);
+  popped++; hud();
+  [784,1047].forEach((f,k) => tone(f, k*.09, .35));
+  if (popped >= goalOf(level)) win();
+}
+function win(){
+  playing = false; shots = []; level++;
+  try { localStorage.setItem("balloonLevel", level); } catch(e){}
+  [523,659,784,1047].forEach((f,i) => tone(f, i*.16, .6));
+  $("title").textContent = "过关啦！"; $("text").textContent = `下一关是第 ${level} 关`; $("go").textContent = "下一关";
+  setTimeout(() => $("overlay").classList.remove("hide"), 900);
+}
+function update(dt){
+  for (const b of balloons){
+    b.y -= b.v*dt; b.phase += dt; b.x += Math.sin(b.phase)*12*dt;
+    if (b.y < -R*2) Object.assign(b, balloon(H + R*2));
+  }
+  shots = shots.filter(s => {
+    if (s.target && !balloons.includes(s.target)) s.target = null;
+    const tx = s.target ? s.target.x : s.tx, ty = s.target ? s.target.y : s.ty;
+    const d = Math.hypot(tx-s.x, ty-s.y), step = 900*dt;
+    if (d > step){ s.x += (tx-s.x)/d*step; s.y += (ty-s.y)/d*step; }
+    else { s.x = tx; s.y = ty; }
+    const i = balloons.findIndex(b => Math.hypot(b.x-s.x, b.y-s.y) < R*1.05);
+    if (i >= 0 && (!s.target || balloons[i] === s.target)){ pop(i); return false; }
+    return d > step;
+  });
+  bits = bits.filter(p => { p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 120*dt; p.life -= dt*1.1; return p.life > 0; });
+}
+
+/* ---------- 绘制 ---------- */
+function star(x, y, r, color){
+  g.fillStyle = color; g.beginPath();
+  for (let i = 0; i < 10; i++){ const a = i*Math.PI/5 - Math.PI/2, q = i%2 ? r*.45 : r; g.lineTo(x+Math.cos(a)*q, y+Math.sin(a)*q); }
+  g.closePath(); g.fill();
+}
+function draw(){
+  const sky = g.createLinearGradient(0,0,0,H); sky.addColorStop(0,"#a9dcff"); sky.addColorStop(1,"#eaf8ff");
+  g.fillStyle = sky; g.fillRect(0,0,W,H);
+  g.fillStyle = "#ffffffbb";
+  for (const [x,y,s] of [[.15,.22,1],[.7,.35,1.3],[.4,.6,.9]]){
+    g.beginPath(); for (const [dx,dy,r] of [[0,0,34],[38,8,26],[-38,10,24]]){ g.moveTo(x*W+dx*s, y*H+dy*s); g.arc(x*W+dx*s, y*H+dy*s, r*s, 0, 7); } g.fill();
+  }
+  g.fillStyle = "#9ccf7a"; g.beginPath(); g.ellipse(W*.25, H+30, W*.6, 90, 0, 0, 7); g.fill();
+  g.fillStyle = "#86c062"; g.beginPath(); g.ellipse(W*.8, H+40, W*.55, 90, 0, 0, 7); g.fill();
+  for (const b of balloons){
+    g.strokeStyle = "#8a7a6a"; g.lineWidth = 2; g.beginPath(); g.moveTo(b.x, b.y+R*1.15); g.quadraticCurveTo(b.x+12*Math.sin(b.phase*2), b.y+R*1.7, b.x, b.y+R*2.1); g.stroke();
+    g.fillStyle = b.color; g.beginPath(); g.ellipse(b.x, b.y, R*.95, R*1.15, 0, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(b.x, b.y+R*1.1); g.lineTo(b.x-9, b.y+R*1.3); g.lineTo(b.x+9, b.y+R*1.3); g.fill();
+    g.fillStyle = "#ffffff77"; g.beginPath(); g.ellipse(b.x-R*.35, b.y-R*.45, R*.18, R*.32, .6, 0, 7); g.fill();
+  }
+  star(W/2, H-40, 34, "#ff9800"); star(W/2, H-40, 20, "#ffe066");
+  for (const s of shots) star(s.x, s.y, 20, "#ffc107");
+  for (const p of bits){ g.globalAlpha = p.life; star(p.x, p.y, 10, p.color); }
+  g.globalAlpha = 1;
+}
+function resize(){
+  const d = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+  cv.width = W*d; cv.height = H*d; g.setTransform(d,0,0,d,0,0);
+  R = Math.max(40, Math.min(70, Math.min(W,H)/10));
+  balloons.forEach(b => b.x = Math.min(Math.max(b.x, R), W-R));
+}
+cv.addEventListener("pointerdown", e => shoot(e.clientX, e.clientY));
+$("go").onclick = start;
+$("sound").onclick = () => { soundOn = !soundOn; $("sound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
+addEventListener("resize", resize);
+resize(); fill(); hud();
+(function loop(now=0){
+  const dt = Math.min((now-last)/1000, .05); last = now;
+  if (playing || bits.length) update(Math.max(dt,0));
+  draw(); requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
