@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>随心水墨</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden}
+body{font-family:"Kaiti SC",STKaiti,KaiTi,"PingFang SC","Microsoft YaHei",serif;background:#5b4636;color:#3a2a1c;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}
+.bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center;padding:10px}
+.gap{width:18px}
+button{font:inherit;font-size:22px;font-weight:bold;border:3px solid transparent;border-radius:14px;padding:6px 16px;background:#f3e9d2;color:#3a2a1c;cursor:pointer}
+button.on{border-color:#ffb300;background:#fff8e1}
+.color{width:50px;height:50px;border-radius:50%;padding:0;border:4px solid #f3e9d2}
+.color.on{border-color:#ffb300;transform:scale(1.15)}
+main{flex:1;min-height:0;padding:0 12px 12px}
+canvas{display:block;width:100%;height:100%;border-radius:8px;background:#f7f1e1;touch-action:none;cursor:crosshair;box-shadow:0 6px 24px #0006}
+</style>
+</head>
+<body>
+<div class="bar" id="tools"></div>
+<main><canvas id="c"></canvas></main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d");
+const INKS = [["浓墨","#141414"],["淡墨","#7d7d78"],["朱红","#c8321e"],["花青","#1f5f8b"],["草绿","#4f7d3a"],["藤黄","#e0a100"],["胭脂","#c94f7c"]];
+const SIZES = [["细笔",12],["中笔",30],["大笔",64]];
+const PAPER = "#f7f1e1";
+let color = INKS[0][1], size = 30, mode = "brush", bleeds = [], history = [], strokes = new Map(), d = 1;
+const rand = (a,b) => a + Math.random()*(b-a);
+
+/* ---------- 墨迹 ---------- */
+// 一团柔边的墨
+function blot(x, y, r, alpha, c = color){
+  if (r <= 0) return;
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, c); gr.addColorStop(.6, c); gr.addColorStop(1, c + "00");
+  g.globalAlpha = alpha; g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.globalAlpha = 1;
+}
+// 之后慢慢向外晕开
+function bleed(x, y, r){ if (bleeds.length < 300) bleeds.push({ x, y, r, color, left:14 }); }
+function segment(s, x, y){
+  const dist = Math.hypot(x-s.x, y-s.y);
+  if (dist < 1) return;
+  // 画得快笔触就细，慢就饱满
+  const want = size * Math.max(.35, 1 - dist/90);
+  const w = s.w + (want - s.w)*.3, step = Math.max(1, w*.12);
+  for (let t = 0; t < dist; t += step){
+    const k = t/dist, px = s.x + (x-s.x)*k, py = s.y + (y-s.y)*k, pw = s.w + (w-s.w)*k;
+    blot(px, py, pw/2, .2);
+    for (const off of s.hairs) {   // 笔毛留下的细丝
+      g.globalAlpha = .28; g.fillStyle = color;
+      g.fillRect(px + off.x*pw, py + off.y*pw, 1.3, 1.3);
+    }
+    g.globalAlpha = 1;
+  }
+  if (Math.random() < .25) bleed(x + rand(-w,w)*.3, y + rand(-w,w)*.3, w*.4);
+  s.x = x; s.y = y; s.w = w;
+}
+// 印一朵梅花
+function plum(x, y){
+  const r = size*.55 + 8, turn = rand(0,7);
+  for (let i = 0; i < 5; i++){
+    const a = turn + i*Math.PI*2/5;
+    blot(x + Math.cos(a)*r*.75, y + Math.sin(a)*r*.75, r*.62, .55);
+  }
+  blot(x, y, r*.3, .9, "#3a1a0a");
+  for (let i = 0; i < 7; i++){ const a = rand(0,7); blot(x+Math.cos(a)*r*.55, y+Math.sin(a)*r*.55, 2.5, .9, "#3a1a0a"); }
+  bleed(x, y, r);
+}
+
+/* ---------- 声音：轻轻的水滴声 ---------- */
+let ac = null, soundOn = true;
+function drop(){
+  if (!soundOn) return;
+  const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+  if (!ac) ac = new A(); if (ac.state === "suspended") ac.resume();
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime;
+  o.frequency.setValueAtTime(rand(500,700), t); o.frequency.exponentialRampToValueAtTime(rand(1000,1300), t+.09);
+  v.gain.setValueAtTime(.0001,t); v.gain.exponentialRampToValueAtTime(.08,t+.01); v.gain.exponentialRampToValueAtTime(.0001,t+.2);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t+.25);
+}
+
+/* ---------- 操作 ---------- */
+const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; };
+function remember(){ history.push(g.getImageData(0,0,cv.width,cv.height)); if (history.length > 8) history.shift(); }
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault(); cv.setPointerCapture && e.isTrusted && cv.setPointerCapture(e.pointerId);
+  remember(); drop();
+  const [x,y] = pos(e);
+  if (mode === "plum"){ plum(x,y); return; }
+  const hairs = Array.from({length:14}, () => { const a = rand(0,7), r = rand(.3,.62); return { x:Math.cos(a)*r, y:Math.sin(a)*r }; });
+  strokes.set(e.pointerId, { x, y, w:size*.8, hairs });
+  blot(x, y, size*.45, .6); bleed(x, y, size*.5);
+});
+cv.addEventListener("pointermove", e => { const s = strokes.get(e.pointerId); if (s) segment(s, ...pos(e)); });
+for (const type of ["pointerup","pointercancel"]) addEventListener(type, e => strokes.delete(e.pointerId));
+
+function button(text, fn, cls){
+  const b = document.createElement("button"); b.textContent = text; if (cls) b.className = cls;
+  b.onclick = () => fn(b); $("tools").appendChild(b); return b;
+}
+function pick(group, b){ document.querySelectorAll("."+group).forEach(x => x.classList.toggle("on", x === b)); }
+const gap = () => { const s = document.createElement("span"); s.className = "gap"; $("tools").appendChild(s); };
+INKS.forEach(([name, c], i) => { const b = button("", b => { color = c; pick("color", b); }, "color" + (i ? "" : " on")); b.style.background = c; b.title = name; });
+gap();
+SIZES.forEach(([name, v]) => button(name, b => { size = v; mode = "brush"; pick("pen", b); }, "pen" + (v === 30 ? " on" : "")));
+button("🌸 梅花", b => { mode = "plum"; pick("pen", b); }, "pen");
+gap();
+button("↩ 撤销", () => { const img = history.pop(); if (img){ bleeds = []; g.putImageData(img, 0, 0); } });
+button("📄 换纸", () => { remember(); bleeds = []; g.clearRect(0,0,cv.width,cv.height); drop(); });
+button("💾 保存", () => {
+  const out = document.createElement("canvas"); out.width = cv.width; out.height = cv.height;
+  const o = out.getContext("2d"); o.fillStyle = PAPER; o.fillRect(0,0,out.width,out.height); o.drawImage(cv,0,0);
+  const a = document.createElement("a"); a.href = out.toDataURL("image/png"); a.download = "我的水墨画.png"; a.click();
+});
+button("🔊 声音开", b => { soundOn = !soundOn; b.textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; });
+
+function resize(){
+  const keep = document.createElement("canvas"); keep.width = cv.width; keep.height = cv.height;
+  keep.getContext("2d").drawImage(cv,0,0);
+  d = devicePixelRatio || 1;
+  cv.width = cv.clientWidth*d; cv.height = cv.clientHeight*d;
+  g.drawImage(keep,0,0); g.setTransform(d,0,0,d,0,0);
+  history = [];
+}
+addEventListener("resize", resize);
+resize();
+function spread(){
+  bleeds = bleeds.filter(b => {
+    b.r += .5;
+    blot(b.x + rand(-2,2), b.y + rand(-2,2), b.r, .012, b.color);
+    return --b.left > 0;
+  });
+}
+(function loop(){ spread(); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
