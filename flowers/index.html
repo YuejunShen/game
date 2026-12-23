@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>花开消消乐</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(#d9f0ff,#e9f7df);color:#23382b;display:flex;flex-direction:column;align-items:center;user-select:none;-webkit-user-select:none}
+header,footer{display:flex;flex-wrap:wrap;gap:10px 22px;justify-content:center;align-items:center;padding:10px}
+.stat{font-size:26px;font-weight:bold}
+.stat b{font-size:36px;color:#c2410c}
+#bar{width:min(90vw,520px);height:22px;border-radius:11px;background:#fff;border:2px solid #7fae70;overflow:hidden}
+#fill{height:100%;width:0;background:#59b34a;transition:width .4s}
+main{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
+canvas{touch-action:none;cursor:pointer}
+button{font:inherit;font-size:24px;font-weight:bold;border:0;border-radius:16px;padding:12px 30px;background:#2f7d4f;color:#fff;cursor:pointer;box-shadow:0 4px 0 #0003}
+#overlay{position:fixed;inset:0;background:#1d3a2d99;display:flex;align-items:center;justify-content:center;padding:16px}
+#overlay.hide{display:none}
+.card{background:#fffdf4;border-radius:24px;padding:30px;text-align:center;max-width:460px}
+.card h1{font-size:40px;margin-bottom:14px;color:#b83280}
+.card p{font-size:23px;line-height:1.7;margin-bottom:18px}
+</style>
+</head>
+<body>
+<header>
+  <span class="stat">第 <b id="level">1</b> 关</span>
+  <span class="stat">分数 <b id="score">0</b> / <span id="goal">0</span></span>
+</header>
+<div id="bar"><div id="fill"></div></div>
+<main><canvas id="c"></canvas></main>
+<footer>
+  <button id="hint">💡 提示</button>
+  <button id="sound">🔊 声音开</button>
+</footer>
+<div id="overlay"><div class="card"><h1 id="title">花开消消乐</h1><p id="text">点一朵花，再点它旁边的花，交换位置。<br>三朵一样的连成一线就会消失。<br>没有时间限制，慢慢玩。</p><button id="go">开始</button></div></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d"), N = 7;
+let grid = [], size = 60, sel = null, hint = null, busy = false, level = 1, score = 0, speed = 1;
+try { level = +localStorage.getItem("flowerLevel") || 1; } catch(e){}
+const goalOf = l => 300 + (l-1)*100;
+const kindsOf = l => l < 4 ? 5 : 6;
+
+/* ---------- 六种花：颜色和形状都不同 ---------- */
+// [花瓣色, 花心色, 花瓣数, 花瓣形状]
+const FLOWERS = [["#e53935","#ffd54f",5,"round"],["#fbc02d","#6d4c22",12,"long"],["#8e44ad","#fff176",4,"round"],
+  ["#1e88e5","#fff59d",6,"point"],["#ffffff","#ffb300",8,"long"],["#ff7fb0","#c2185b",3,"round"]];
+const SPRITES = FLOWERS.map(([petal, heart, n, shape]) => {
+  const c = document.createElement("canvas"); c.width = c.height = 200;
+  const x = c.getContext("2d"); x.translate(100,100);
+  x.fillStyle = petal; x.strokeStyle = "#00000066"; x.lineWidth = 4;
+  for (let i = 0; i < n; i++){
+    x.save(); x.rotate(i*Math.PI*2/n); x.beginPath();
+    if (shape === "round") x.ellipse(0, -46, n === 3 ? 50 : 36, 44, 0, 0, 7);
+    else if (shape === "long") x.ellipse(0, -52, n > 10 ? 15 : 22, 40, 0, 0, 7);
+    else { x.moveTo(0,0); x.quadraticCurveTo(-42,-50,0,-94); x.quadraticCurveTo(42,-50,0,0); }
+    x.fill(); x.stroke(); x.restore();
+  }
+  x.fillStyle = heart; x.beginPath(); x.arc(0,0,27,0,7); x.fill(); x.stroke();
+  return c;
+});
+
+/* ---------- 规则 ---------- */
+const rnd = n => Math.random()*n | 0;
+const flower = () => ({ k:rnd(kindsOf(level)) });
+function matches(){
+  const hit = new Set();
+  for (let a = 0; a < N; a++) for (const at of [i => [i,a], i => [a,i]]){
+    let run = 1;
+    for (let i = 1; i <= N; i++){
+      const [x,y] = at(Math.min(i,N-1)), [px,py] = at(i-1);
+      if (i < N && grid[y][x].k === grid[py][px].k) run++;
+      else { if (run >= 3) for (let j = i-run; j < i; j++){ const [u,v] = at(j); hit.add(v*N+u); } run = 1; }
+    }
+  }
+  return [...hit];
+}
+function swap(a, b){ const t = grid[a[1]][a[0]]; grid[a[1]][a[0]] = grid[b[1]][b[0]]; grid[b[1]][b[0]] = t; }
+function findMove(){
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) for (const [u,v] of [[x+1,y],[x,y+1]]){
+    if (u >= N || v >= N) continue;
+    swap([x,y],[u,v]); const ok = matches().length; swap([x,y],[u,v]);
+    if (ok) return [[x,y],[u,v]];
+  }
+  return null;
+}
+function newBoard(){
+  do { grid = Array.from({length:N}, () => Array.from({length:N}, flower)); }
+  while (matches().length || !findMove());
+}
+
+/* ---------- 动画：放慢、缓起缓停 ---------- */
+const sleep = ms => new Promise(r => setTimeout(r, ms*speed));
+function move(f, dx, dy, ms){ f.a = { dx, dy, t0:performance.now(), ms }; }
+function draw(now){
+  g.clearRect(0,0,N*size,N*size);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++){
+    g.fillStyle = (x+y) % 2 ? "#fffaf0" : "#f1ead8"; g.fillRect(x*size,y*size,size,size);
+  }
+  const mark = (p, color) => { g.fillStyle = color; g.fillRect(p[0]*size, p[1]*size, size, size); };
+  if (sel) mark(sel, "#ffd54f");
+  if (hint && now % 900 < 600) hint.forEach(p => mark(p, "#9be08a"));
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++){
+    const f = grid[y] && grid[y][x]; if (!f) continue;
+    let px = x, py = y, s = size*.86;
+    if (f.a){
+      const k = Math.min(1, Math.max(0, (now-f.a.t0)/f.a.ms)), e = k < .5 ? 2*k*k : 1 - 2*(1-k)*(1-k);
+      px += f.a.dx*(1-e); py += f.a.dy*(1-e);
+      if (k === 1) delete f.a;
+    }
+    if (f.gone) s *= Math.max(0, 1 - (now-f.gone)/350);
+    g.drawImage(SPRITES[f.k], (px+.5)*size - s/2, (py+.5)*size - s/2, s, s);
+  }
+}
+
+/* ---------- 声音 ---------- */
+let ac = null, soundOn = true;
+function tone(freq, at=0, dur=.35){
+  if (!soundOn) return;
+  const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+  if (!ac) ac = new A(); if (ac.state === "suspended") ac.resume();
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime + at;
+  o.frequency.value = freq;
+  v.gain.setValueAtTime(.0001,t); v.gain.exponentialRampToValueAtTime(.12,t+.02); v.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t+dur+.05);
+}
+
+/* ---------- 游戏流程 ---------- */
+function hud(){
+  $("level").textContent = level; $("score").textContent = score; $("goal").textContent = goalOf(level);
+  $("fill").style.width = Math.min(100, score/goalOf(level)*100) + "%";
+}
+async function exchange(a, b){
+  swap(a,b);
+  move(grid[a[1]][a[0]], b[0]-a[0], b[1]-a[1], 300*speed);
+  move(grid[b[1]][b[0]], a[0]-b[0], a[1]-b[1], 300*speed);
+  await sleep(320);
+}
+async function trySwap(a, b){
+  busy = true; sel = hint = null;
+  await exchange(a,b);
+  if (!matches().length){ tone(220); await exchange(a,b); busy = false; return; }
+  for (let chain = 0, hit; (hit = matches()).length; chain++){
+    const now = performance.now();
+    hit.forEach(i => grid[i/N|0][i%N].gone = now);
+    score += hit.length*10*(chain+1); hud();
+    [523,659,784].forEach((f,i) => tone(f*Math.pow(2, chain/6), i*.08));
+    await sleep(380);
+    for (let x = 0; x < N; x++){   // 上面的花落下来，顶上补新花
+      const keep = [];
+      for (let y = N-1; y >= 0; y--) if (!grid[y][x].gone) keep.push([grid[y][x], y]);
+      const missing = N - keep.length;
+      for (let y = N-1, i = 0; y >= 0; y--, i++){
+        const [f, from] = keep[i] || [flower(), y - missing];
+        grid[y][x] = f;
+        if (from !== y) move(f, 0, from-y, 550*speed);
+      }
+    }
+    await sleep(600);
+  }
+  if (score >= goalOf(level)) return win();
+  if (!findMove()){ newBoard(); tone(392); }
+  busy = false;
+}
+function win(){
+  level++; try { localStorage.setItem("flowerLevel", level); } catch(e){}
+  [523,659,784,1047].forEach((f,i) => tone(f, i*.16, .6));
+  $("title").textContent = "过关啦！"; $("text").textContent = `下一关是第 ${level} 关`; $("go").textContent = "下一关";
+  $("overlay").classList.remove("hide");
+}
+function start(){
+  score = 0; sel = hint = null; newBoard(); hud(); busy = false; $("overlay").classList.add("hide"); tone(660);
+}
+const adjacent = (a,b) => Math.abs(a[0]-b[0]) + Math.abs(a[1]-b[1]) === 1;
+const cell = e => { const r = cv.getBoundingClientRect(); return [Math.floor((e.clientX-r.left)/size), Math.floor((e.clientY-r.top)/size)]; };
+const inside = p => p[0] >= 0 && p[0] < N && p[1] >= 0 && p[1] < N;
+let down = null;
+cv.addEventListener("pointerdown", e => {
+  if (busy) return;
+  const p = cell(e); if (!inside(p)) return;
+  if (sel && adjacent(sel,p)){ down = null; trySwap(sel,p); return; }
+  sel = p; hint = null; down = { p, x:e.clientX, y:e.clientY }; tone(600, 0, .12);
+});
+cv.addEventListener("pointermove", e => {   // 也可以按住往旁边拖
+  if (busy || !down || !e.buttons) return;
+  const dx = e.clientX-down.x, dy = e.clientY-down.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < size*.4) return;
+  const p = down.p, q = Math.abs(dx) > Math.abs(dy) ? [p[0]+Math.sign(dx), p[1]] : [p[0], p[1]+Math.sign(dy)];
+  down = null; if (inside(q)) trySwap(p,q);
+});
+addEventListener("pointerup", () => down = null);
+$("go").onclick = start;
+$("hint").onclick = () => { if (!busy){ sel = null; hint = findMove(); } };
+$("sound").onclick = () => { soundOn = !soundOn; $("sound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
+function resize(){
+  const m = cv.parentNode, d = devicePixelRatio || 1;
+  size = Math.floor(Math.min(m.clientWidth-12, m.clientHeight-12, 700) / N);
+  cv.style.width = cv.style.height = size*N + "px";
+  cv.width = cv.height = size*N*d; g.setTransform(d,0,0,d,0,0);
+}
+addEventListener("resize", resize);
+newBoard(); hud(); resize();
+(function loop(now){ draw(now || performance.now()); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
