@@ -29,6 +29,8 @@ main{flex:1;position:relative;min-height:0}
 .card h1{font-size:32px;margin-bottom:12px;color:#7a3fa8}
 .card p{line-height:1.8;margin-bottom:8px}
 .card button{background:#2f8fe0;color:#fff;font-size:18px;padding:10px 30px;margin:10px 5px 0}
+.card input{font:inherit;font-size:22px;text-align:center;width:100%;padding:8px;border:2px solid #2f8fe0;border-radius:12px;user-select:text;-webkit-user-select:text}
+.rank{text-align:left;padding-left:32px;font-size:18px;line-height:1.8;word-break:break-all}
 .card button.alt{background:#8a9a90}
 .levels{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:8px 0}
 .levels button{margin:0;padding:8px 0;font-size:17px;min-width:44px;white-space:nowrap}
@@ -736,6 +738,60 @@ function show(html, buttons){
   });
   $("overlay").classList.remove("hide");
 }
+/* ---------- 排行榜 ---------- */
+// 填入 Supabase 的项目网址和公开密钥后，排行榜就是所有人共享的；留空则只记在本机
+const RANK_URL = "", RANK_KEY = "";
+const shared = () => RANK_URL && RANK_KEY;
+function rankFetch(query, options={}){
+  const headers = { apikey:RANK_KEY, "Content-Type":"application/json" };
+  if (RANK_KEY.startsWith("eyJ")) headers.Authorization = "Bearer " + RANK_KEY;
+  return fetch(RANK_URL + "/rest/v1/scores" + query, { ...options, headers }).then(r => { if (!r.ok) throw new Error(r.status); return r; });
+}
+const localRank = () => { try { return JSON.parse(localStorage.getItem("butterflyRank")) || []; } catch(e){ return []; } };
+async function saveScore(row){
+  if (shared()) return rankFetch("", { method:"POST", body:JSON.stringify(row) });
+  const list = [...localRank(), row].sort((a,b) => b.score - a.score).slice(0, 10);
+  try { localStorage.setItem("butterflyRank", JSON.stringify(list)); } catch(e){}
+}
+const loadRank = async () => shared() ? (await rankFetch("?select=name,score,level&order=score.desc,created_at.asc&limit=10")).json() : localRank();
+
+async function showRank(buttons, note=""){
+  show(`<h1>${shared() ? "排行榜" : "本机排行榜"}</h1><p id="rankNote"></p><ol class="rank" id="rankList"><li>读取中…</li></ol>`, buttons);
+  $("rankNote").textContent = note;
+  const list = $("rankList");
+  try {
+    const rows = await loadRank();
+    list.textContent = rows.length ? "" : "还没有记录";
+    rows.forEach(r => {
+      const li = document.createElement("li");   // 名字用 textContent，避免别人填入网页代码
+      li.textContent = `${r.name} — ${r.score} 分（第 ${r.level} 关）`;
+      list.appendChild(li);
+    });
+  } catch(e){ list.textContent = "排行榜暂时连不上"; }
+}
+// 一局结束：填名字 → 记录 → 看排名
+function askName(title, detail, buttons){
+  if (!score) return show(`<h1>${title}</h1><p>${detail}</p>`, buttons);
+  const row = { score, level:level+1 };
+  show(`<h1>${title}</h1><p>${detail}</p><p>${shared() ? "名字会公开显示在排行榜上" : "名字会记在这台设备上"}</p><input id="name" maxlength="12" placeholder="请输入名字" autocomplete="off">`, [
+    ["记录成绩", submit], ["不记录", () => showRank(buttons), "alt"]
+  ]);
+  const input = $("name");
+  try { input.value = localStorage.getItem("butterflyName") || ""; } catch(e){}
+  input.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) submit(); };
+  let sending = false;
+  async function submit(){
+    const name = input.value.trim();
+    if (!name){ input.focus(); return; }
+    if (sending) return;
+    sending = true;
+    try { localStorage.setItem("butterflyName", name); } catch(e){}
+    let note = "";
+    try { await saveScore({ ...row, name }); } catch(e){ note = "这次成绩没有上传成功"; }
+    showRank(buttons, note);
+  }
+}
+
 function win(){
   state = "over";
   const bonus = Math.ceil(timeLeft)*2; score += bonus; saveBest();
@@ -744,13 +800,15 @@ function win(){
   [523,659,784,1047].forEach((f,i) => tone(f, i*.14, .5, .12));
   setTimeout(() => {
     const last = level === LEVELS.length-1;
-    show(`<h1>${last ? "全部通关！" : "过关啦！"}</h1><p>时间奖励 +${bonus}<br>当前分数 ${score}</p>`,
-      [[last ? "再玩一遍" : "下一关", () => { if (last){ level = 0; score = 0; } else level++; startLevel(); }]]);
+    const next = [[last ? "再玩一遍" : "下一关", () => { if (last){ level = 0; score = 0; } else level++; startLevel(); }]];
+    const detail = `时间奖励 +${bonus}<br>当前分数 ${score}`;
+    if (last) askName("全部通关！", detail, next);
+    else show(`<h1>过关啦！</h1><p>${detail}</p>`, next);
   }, FLY_MS);
 }
 function lose(){
   state = "over"; saveBest();
-  show(`<h1>时间到</h1><p>本次分数 ${score}<br>最高分 ${best}</p>`, [
+  askName("时间到", `本次分数 ${score}<br>最高分 ${best}`, [
     ["再试本关", () => { score = levelStartScore; startLevel(); }],
     ["从头开始", () => { level = 0; score = 0; startLevel(); }, "alt"]
   ]);
@@ -775,6 +833,7 @@ $("shuffle").onclick = () => {
 $("pause").onclick = togglePause;
 $("sound").onclick = () => { soundOn = !soundOn; audio(); $("sound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
 addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;   // 打名字时不触发快捷键
   const k = e.key.toLowerCase();
   if (k === "h") $("hint").click();
   else if (k === "r") $("shuffle").click();
@@ -799,6 +858,7 @@ function menu(){
   show(`<h1>蝶舞连连看</h1><canvas id="demo" width="400" height="200"></canvas>
 <p>找出两只<b>一模一样</b>的蝴蝶，<br>连起来它们就会张开翅膀飞走。<br>连线最多拐两次弯，清空棋盘即过关。<br>5 秒内接连配对有连击奖励！</p>
 <div class="levels" id="levels"></div>
+<button id="rankBtn">🏆 排行榜</button>
 <p style="font-size:13px;color:#777">过关后解锁下一关<br>快捷键：H 提示 · R 重排 · 空格 暂停</p>`, []);
   LEVELS.forEach((L, i) => {
     const b = document.createElement("button");
@@ -806,6 +866,7 @@ function menu(){
     b.onclick = () => { audio(); level = i; score = 0; startLevel(); };
     $("levels").appendChild(b);
   });
+  $("rankBtn").onclick = () => showRank([["返回", menu]]);
   const g = $("demo").getContext("2d"); g.drawImage(TILES[0], 10, 10, 180, 180); g.drawImage(TILES[0], 210, 10, 180, 180);
 }
 $("exit").onclick = menu;
