@@ -3,7 +3,7 @@ create table public.scores (
   id bigint generated always as identity primary key,
   name text not null check (char_length(btrim(name)) between 1 and 12),
   score int not null check (score between 1 and 1000000),
-  level int not null check (level between 1 and 18),
+  level int not null check (level between 1 and 36),
   created_at timestamptz not null default now()
 );
 alter table public.scores enable row level security;
