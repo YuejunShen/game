@@ -398,7 +398,7 @@ const LEVELS = [
   { map:SHAPE.flower, kinds:16, time:250, fall:"", name:"繁花盛开" },
   { map:SHAPE.crown, kinds:16, time:260, fall:"up", name:"蝶后皇冠（向上靠拢）" },
   { map:SHAPE.star, kinds:16, time:220, fall:"right", name:"星光（向右靠拢）" },
-  { map:SHAPE.islands, kinds:16, time:210, fall:"split", name:"九座小岛（向两边散开）" },
+  { map:SHAPE.islands, kinds:16, time:210, fall:"split", name:"六座小岛（向两边散开）" },
   { map:SHAPE.rect(14,8), kinds:16, time:270, fall:"center", name:"蝶舞漫天（终极挑战）" }
 ];
 let MASK;
@@ -516,8 +516,10 @@ function startLevel(){
 }
 
 /* ---------- 绘制 ---------- */
+let sizedW = 0, sizedH = 0;
 function resize(){
   const main = board.parentNode, W = main.clientWidth, H = main.clientHeight, d = devicePixelRatio || 1;
+  sizedW = W; sizedH = H;
   for (const c of [board, fx]){ c.width = W*d; c.height = H*d; c.getContext("2d").setTransform(d,0,0,d,0,0); }
   if (!G) return;
   ch = cw = Math.min(H / (R+1.3), W / (C+1.3), 100);
@@ -526,6 +528,8 @@ function resize(){
 const center = ([x,y]) => [ox + (x+.5)*cw, oy + (y+.5)*ch];
 function render(now){
   const W = board.parentNode.clientWidth, H = board.parentNode.clientHeight;
+  // 分数变长会让顶栏换行、棋盘区域变矮，这时没有窗口 resize 事件，所以每帧核对一次
+  if (W !== sizedW || H !== sizedH) resize();
   bx.clearRect(0,0,W,H); fc.clearRect(0,0,W,H);
   if (G){
     const cells = [];
@@ -767,8 +771,14 @@ fx.parentNode.addEventListener("pointerdown", e => {
   if (state !== "play") return;
   audio();
   const rc = board.getBoundingClientRect();
-  const x = Math.floor((e.clientX - rc.left - ox)/cw), y = Math.floor((e.clientY - rc.top - oy)/ch);
-  if (x < 1 || x > C || y < 1 || y > R || !G[y][x]) { sel = null; return; }
+  // 按画面上看到的位置找蝴蝶（滑动途中也准确）；重叠时取画在最上面的那只
+  const cx = (e.clientX - rc.left - ox)/cw, cy = (e.clientY - rc.top - oy)/ch, at = performance.now();
+  const hit = occupied().filter(p => {
+    const [vx,vy] = drawnAt(G[p[1]][p[0]], p, at);
+    return cx >= vx && cx < vx+1 && cy >= vy && cy < vy+1;
+  }).pop();
+  if (!hit){ sel = null; return; }
+  const [x,y] = hit;
   if (!sel || (sel[0] === x && sel[1] === y)){ sel = sel ? null : [x,y]; tone(600, 0, .1, .1); return; }
   const [sx,sy] = sel, a = G[sy][sx], b = G[y][x];
   const p = isMate(a,b) && findPath(sel, [x,y]);
@@ -780,7 +790,7 @@ fx.parentNode.addEventListener("pointerdown", e => {
   const points = 10 + (combo-1)*5; score += points; timeLeft = Math.min(LEVELS[level].time, timeLeft+1);
   if (combo >= 2) cheer(combo);
   path = { pts:p, until:now+260 };
-  const c1 = center(sel), c2 = center([x,y]);
+  const c1 = center(drawnAt(a, sel, now)), c2 = center(drawnAt(b, [x,y], now));
   const mid = [(c1[0]+c2[0])/2, (c1[1]+c2[1])/2];
   flyers.push({ id:a.id, ends:[c1, c2], mid, t0:now });
   pops.push({ x:mid[0], y:mid[1], n:combo, points, t0:now });
@@ -856,13 +866,14 @@ function askName(title, detail, buttons){
   }
 }
 
+let winTimer = 0;
 function win(){
   state = "over";
   const bonus = Math.ceil(timeLeft)*2; score += bonus; saveBest();
   unlocked = Math.max(unlocked, Math.min(LEVELS.length, level+2));
   try { localStorage.setItem("butterflyUnlocked", unlocked); } catch(e){}
   [523,659,784,1047].forEach((f,i) => tone(f, i*.14, .5, .12));
-  setTimeout(() => {
+  winTimer = setTimeout(() => {
     const last = level === LEVELS.length-1;
     const next = [[last ? "再玩一遍" : "下一关", () => { if (last){ level = 0; score = 0; } else level++; startLevel(); }]];
     const detail = `时间奖励 +${bonus}<br>当前分数 ${score}`;
@@ -898,6 +909,7 @@ $("pause").onclick = togglePause;
 $("sound").onclick = () => { soundOn = !soundOn; audio(); if (!soundOn && speaking) speaking.pause(); $("sound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
 addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT") return;   // 打名字时不触发快捷键
+  if (state !== "play" && state !== "pause") return;
   const k = e.key.toLowerCase();
   if (k === "h") $("hint").click();
   else if (k === "r") $("shuffle").click();
@@ -918,6 +930,7 @@ function loop(now){
 }
 
 function menu(){
+  clearTimeout(winTimer);
   state = "menu"; G = null; path = null; flyers = []; pops = [];
   show(`<h1>蝶舞连连看</h1><canvas id="demo" width="400" height="200"></canvas>
 <p>找出两只<b>一模一样</b>的蝴蝶，<br>连起来它们就会张开翅膀飞走。<br>连线最多拐两次弯，清空棋盘即过关。<br>5 秒内接连配对有连击奖励！</p>
