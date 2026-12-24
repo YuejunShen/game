@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>小鱼长大记</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#063a5c;color:#0f2a3a;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:center;align-items:center;padding:8px 12px;background:#d8f3ff;border-bottom:4px solid #3aa0cc}
+.stat{font-size:22px;font-weight:bold;white-space:nowrap}
+.stat b{font-size:32px;color:#0a6aa1;font-variant-numeric:tabular-nums}
+button{font:inherit;font-size:20px;font-weight:bold;border:0;border-radius:14px;padding:9px 18px;background:#2f7d4f;color:#fff;cursor:pointer;box-shadow:0 3px 0 #0003}
+button.alt{background:#5d7480}
+main{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+[hidden]{display:none!important}
+#overlay{position:fixed;inset:0;background:#04202f99;display:flex;align-items:center;justify-content:center;padding:16px}
+.card{background:#fffdf4;border-radius:24px;padding:26px 30px;text-align:center;width:100%;max-width:520px;max-height:100%;overflow:auto}
+.card h1{font-size:36px;margin-bottom:12px;color:#0a6aa1}
+.card p{font-size:21px;line-height:1.65;margin-bottom:14px}
+.card button{margin:6px 5px}
+.card input{font:inherit;font-size:24px;text-align:center;width:100%;padding:10px;margin-bottom:10px;border:3px solid #3aa0cc;border-radius:14px;user-select:text;-webkit-user-select:text}
+.tabs button{font-size:18px;padding:8px 14px;background:#d5eaf4;color:#0f2a3a}
+.tabs button.on{background:#0a6aa1;color:#fff}
+table{width:100%;border-collapse:collapse;font-size:18px;margin:10px 0;text-align:left}
+td{padding:7px 6px;border-bottom:1px solid #d5e6ee;word-break:break-all}
+td.n{text-align:right;white-space:nowrap;font-weight:bold}
+td.d{white-space:nowrap;color:#5d7480;font-size:16px}
+#grow{width:150px;height:18px;border-radius:9px;background:#fff;border:2px solid #3aa0cc;overflow:hidden}
+#growFill{height:100%;width:0;background:#ff9d2e}
+#hearts{font-size:26px;letter-spacing:2px}
+canvas{cursor:crosshair}
+</style>
+</head>
+<body>
+<header>
+  <span class="stat"><b id="level">1</b> 级</span>
+  <div id="grow"><div id="growFill"></div></div>
+  <span class="stat">体长 <b id="size">5 厘米</b></span>
+  <span id="hearts">❤️❤️❤️</span>
+  <button id="pause">⏸ 暂停</button>
+  <button id="sound">🔊 声音开</button>
+</header>
+<main><canvas id="c"></canvas></main>
+<div id="overlay"><div class="card" id="card"></div></div>
+
+<script>
+"use strict";
+/* ========== Firebase 设置 ==========
+   填好这两项，成绩就会存到 Firestore，所有玩家共享；留空则只记在本机。
+   这两项本来就是公开的，真正的保护是 firestore.rules 里的规则。 */
+const FIREBASE = { projectId:"", apiKey:"" };
+const COLLECTION = "fish_scores";
+
+const $ = id => document.getElementById(id);
+const cv = $("c"), g = cv.getContext("2d");
+const rand = (a,b) => a + Math.random()*(b-a), pick = a => a[Math.random()*a.length|0];
+
+/* ---------- 规则 ----------
+   每条鱼有半径 r（世界单位）。比对方大 12% 以上就能吃掉它，吃了会长大，别的鱼也一样。
+   画面按玩家的大小缩放，所以可以一直长下去。速度都用屏幕像素算，再除以缩放比例。 */
+const BIGGER = 1.12, START_R = 10, STEP = 1.3, SWIM = 270, COUNT = 30;
+let W = 900, H = 600, zoom = 3, me = null, fish = [], bits = [], level = 1, score = 5, lives = 3, safe = 0, clock = 0, state = "menu";
+let aim = null;               // 鼠标或手指在画布上的位置
+const keys = new Set();
+const canEat = (a, b) => a.r > b.r*BIGGER;
+const lengthOf = r => Math.min(1e12, Math.round(5*r/START_R));
+const lengthText = cm => cm < 100 ? cm + " 厘米" : cm < 100000 ? (cm/100).toFixed(cm < 1000 ? 2 : 1) + " 米" : (cm/100000).toFixed(2) + " 公里";
+const levelOf = r => 1 + Math.floor(Math.log(r/START_R)/Math.log(STEP) + 1e-9);
+const wantZoom = () => (30 + 26*(1 - START_R/me.r))*Math.min(1.15, Math.max(.75, Math.min(W,H)/620)) / me.r;   // 越长越大，但不会占满屏幕
+
+const LOOKS = [["#ff8fb0","#ffe3ec"],["#58c26b","#e3f8c9"],["#f3c52c","#fff6c4"],["#9a7be0","#e9defc"],["#4bb7d8","#dff6ff"],["#e8604c","#ffd9c9"],["#8a98a6","#e8eef2"],["#c98a4b","#f7e3c6"]];
+function newFish(k, x, y){
+  const a = rand(0,7);
+  return { r:me.r*k, show:me.r*k, x, y, a, vx:Math.cos(a), vy:Math.sin(a)*.4, dir:Math.cos(a) < 0 ? -1 : 1, look:pick(LOOKS), kind:Math.random()*4|0, pace:rand(.8,1.2), t:rand(0,9), turn:0, full:0 };
+}
+function spawn(anywhere){
+  const small = fish.filter(f => canEat(me, f)).length, big = Math.min(.3, .06 + level*.014), p = Math.random();
+  // 始终留够能吃的小鱼
+  const k = small < 9 || p > big + .16 ? rand(.32,.8) : p < big ? rand(1.3, 2.1) : rand(.85,1.12);
+  const vw = W/zoom/2, vh = H/zoom/2, m = me.r*k*2.5;
+  let x, y, n = 0;
+  do {
+    if (anywhere){ x = rand(-1.3,1.3)*vw; y = rand(-1.3,1.3)*vh; }
+    else if (Math.random() < .7){ x = pick([-1,1])*(vw + m + rand(0,vw*.35)); y = rand(-1.1,1.1)*vh; }
+    else { x = rand(-1.1,1.1)*vw; y = pick([-1,1])*(vh + m + rand(0,vh*.35)); }
+  } while (anywhere && Math.hypot(x,y) < me.r*(k > 1 ? 9 : 4) && n++ < 50);
+  fish.push(newFish(k, me.x+x, me.y+y));
+}
+function newGame(){
+  me = { r:START_R, show:START_R, x:0, y:0, dir:1, t:0, tilt:0 };
+  level = 1; score = 5; lives = 3; safe = 3; fish = []; bits = []; aim = null; keys.clear();
+  zoom = wantZoom(); while (fish.length < COUNT) spawn(true);
+  state = "play"; $("overlay").hidden = true; hud();
+}
+const grow = (f, prey, share) => { f.r = Math.sqrt(f.r*f.r + prey.r*prey.r*share); };
+function splash(f, color, n){ for (let i = 0; i < n; i++){ const a = rand(0,7), v = rand(30,150); bits.push({ x:f.x, y:f.y, vx:Math.cos(a)*v, vy:Math.sin(a)*v - 20, life:1, color, s:rand(2,6) }); } }
+
+function movePlayer(dt){
+  let dx = 0, dy = 0;
+  if (keys.size){ dx = (keys.has("ArrowRight") ? 1 : 0) - (keys.has("ArrowLeft") ? 1 : 0); dy = (keys.has("ArrowDown") ? 1 : 0) - (keys.has("ArrowUp") ? 1 : 0); }
+  else if (aim){ dx = (aim.x - W/2)/110; dy = (aim.y - H/2)/110; if (Math.hypot(dx,dy) < .14) dx = dy = 0; }
+  const n = Math.hypot(dx,dy); if (n > 1){ dx /= n; dy /= n; }
+  const v = SWIM/zoom*dt; me.x += dx*v; me.y += dy*v;
+  if (Math.abs(dx) > .12) me.dir = Math.sign(dx);
+  me.tilt += (dy*.45 - me.tilt)*Math.min(1, dt*6); me.t += dt*(4 + n*5);
+  return [dx*v, dy*v];
+}
+function moveFish(f, dt){
+  // 先躲比自己大的，再追比自己小的，都没有就慢慢游（玩家 5 级以前，大鱼不会主动来追）
+  let threat = null, prey = null, td = 1e99, pd = 1e99;
+  const seen = 190/zoom + f.r*2;
+  for (const o of fish.concat(safe > 0 || (level < 5 && f.r > me.r) ? [] : me)) if (o !== f){
+    const d = Math.hypot(o.x-f.x, o.y-f.y) - o.r - f.r; if (d > seen) continue;
+    if (canEat(o, f) && d < td && d < seen*.55){ threat = o; td = d; }
+    else if (canEat(f, o) && d < pd && f.full <= 0){ prey = o; pd = d; }
+  }
+  f.turn -= dt; f.full -= dt;
+  let v = 62;
+  if (threat){ f.a = Math.atan2(f.y-threat.y, f.x-threat.x); v = 118; }
+  else if (prey){ f.a = Math.atan2(prey.y-f.y, prey.x-f.x); v = prey === me ? 84 + Math.min(46, level*1.6) : 125; }
+  else if (f.turn <= 0){ f.turn = rand(1.5,4); f.a = (Math.random() < .5 ? 0 : Math.PI) + rand(-.5,.5); }
+  const s = Math.min(1, dt*2.4); f.vx += (Math.cos(f.a)-f.vx)*s; f.vy += (Math.sin(f.a)-f.vy)*s;
+  v *= f.pace/zoom*dt; f.x += f.vx*v; f.y += f.vy*v; f.t += dt*(threat || prey ? 10 : 5);
+  if (Math.abs(f.vx) > .15) f.dir = Math.sign(f.vx);
+}
+function update(dt){
+  clock += dt; safe = Math.max(0, safe - dt);
+  const [mx,my] = movePlayer(dt); drift(mx*zoom, my*zoom);
+  fish.forEach(f => moveFish(f, dt));
+  // 鱼吃鱼：吃过的先歇一会儿
+  for (const a of fish) if (!a.gone && a.full <= 0 && a.r < me.r*3) for (const b of fish)
+    if (a !== b && !b.gone && canEat(a,b) && Math.hypot(a.x-b.x, a.y-b.y) < a.r*.95 + b.r*.35){ b.gone = true; grow(a, b, .5); a.full = 2.5; splash(b, "#ffffffaa", 5); break; }
+  for (const f of fish) if (!f.gone){
+    const d = Math.hypot(f.x-me.x, f.y-me.y);
+    if (canEat(me,f) && d < me.r*1.05 + f.r*.55){
+      f.gone = true; grow(me, f, .22); splash(f, f.look[0], 10); me.chomp = .25;
+      tone(420 + Math.min(500, 60*(f.r/me.r)*8), 0, .13, .09); tone(780, .06, .12, .05);
+    } else if (canEat(f,me) && safe <= 0 && d < f.r*.85 + me.r*.3) return bitten(f);
+  }
+  me.chomp = Math.max(0, (me.chomp || 0) - dt);
+  const far = Math.hypot(W,H)/zoom*.5;
+  fish = fish.filter(f => !f.gone && Math.hypot(f.x-me.x, f.y-me.y) < far*2.1 + f.r*3 &&
+    !((f.r < me.r*.2 || f.r > me.r*4) && Math.hypot(f.x-me.x, f.y-me.y) > far + f.r*2));
+  while (fish.length < COUNT) spawn(false);
+  for (const f of [me, ...fish]) f.show += (f.r - f.show)*Math.min(1, dt*5);
+  zoom += (wantZoom() - zoom)*Math.min(1, dt*2);
+  bits = bits.filter(p => { p.x += p.vx/zoom*dt; p.y += p.vy/zoom*dt; p.life -= dt*1.5; return p.life > 0; });
+  score = Math.max(score, lengthOf(me.r));
+  const now = levelOf(me.r);
+  if (now > level){
+    if (Math.floor(now/3) > Math.floor(level/3) && lives < 3) lives++;   // 每升三级补一颗心
+    level = now; splash(me, "#ffe94a", 26); [523,659,784,1047].forEach((f,i) => tone(f, i*.08, .35, .09));
+  }
+}
+function bitten(f){   // 被咬：掉一颗心，变小一点，闪几秒不会再被咬
+  if (level >= 3) lives--;   // 前两级当练习，不掉心
+  f.full = 4; f.a += Math.PI; tone(170, 0, .35, .13); tone(120, .12, .4, .1); splash(me, "#fff", 18);
+  if (lives <= 0){ finish("被大鱼吃掉啦"); return; }
+  me.r = Math.max(START_R, me.r*.92); level = Math.min(level, levelOf(me.r)); safe = 4;
+}
+function hud(){
+  $("level").textContent = level; $("size").textContent = lengthText(me ? lengthOf(me.r) : 5);
+  $("hearts").textContent = "❤️".repeat(Math.max(0,lives)) + "🤍".repeat(3 - Math.max(0,lives));
+  const k = me ? Math.log(me.r/START_R)/Math.log(STEP) : 0; $("growFill").style.width = (k - Math.floor(k + 1e-9))*100 + "%";
+}
+
+/* ---------- 声音 ---------- */
+let ac = null, soundOn = true;
+function tone(freq, at=0, dur=.3, vol=.1){
+  if (!soundOn) return;
+  const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+  if (!ac) ac = new A(); if (ac.state === "suspended") ac.resume();
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime + at;
+  o.type = "triangle"; o.frequency.value = freq;
+  v.gain.setValueAtTime(.0001,t); v.gain.exponentialRampToValueAtTime(vol,t+.02); v.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t+dur+.05);
+}
+
+/* ---------- 绘制 ---------- */
+function oval(x, y, rx, ry, c, a=0){ g.fillStyle = c; g.beginPath(); g.ellipse(x,y,rx,ry,a,0,7); g.fill(); }
+// 以半径 1 为单位画一条朝右的鱼。mood: 1 能吃我（凶），-1 我能吃它（笑），0 差不多大
+function drawFish(kind, body, belly, t, mood, chomp, line){
+  const wag = Math.sin(t)*.22, long = [1.3,1.12,1.5,1.38][kind], tall = [.78,.98,.56,.72][kind];
+  const outline = () => { g.strokeStyle = line; g.lineWidth = .06; g.lineJoin = "round"; g.stroke(); };
+  g.fillStyle = body;
+  g.beginPath(); g.moveTo(-long*.75,0); g.quadraticCurveTo(-long*1.1,-.15, -long*1.32-Math.abs(wag)*.2, -.62+wag); g.quadraticCurveTo(-long*1.16, wag*.6, -long*1.32-Math.abs(wag)*.2, .62+wag); g.quadraticCurveTo(-long*1.1,.15,-long*.75,0); g.fill(); outline();   // 尾巴
+  g.beginPath(); g.moveTo(-.55,-tall*.8); g.quadraticCurveTo(-.25,-tall*(kind === 3 ? 2 : 1.6), .1,-tall*(kind === 3 ? 1.9 : 1.3)); g.lineTo(.4,-tall*.8); g.closePath(); g.fill(); outline();   // 背鳍
+  g.beginPath(); g.ellipse(0,0,long,tall,0,0,7); g.fillStyle = body; g.fill();
+  g.save(); g.clip(); oval(.1,tall*.75,long*1.05,tall*.75,belly);
+  g.fillStyle = belly;
+  if (kind === 0) for (const x of [-.55,.05]) g.fillRect(x,-1,.2,2);
+  if (kind === 1) for (const [x,y] of [[-.6,-.3],[-.2,-.55],[-.25,0],[.15,-.25]]) oval(x,y,.12,.12,belly);
+  if (kind === 2){ g.fillStyle = "#ffffff55"; g.fillRect(-2,-.12,4,.1); }
+  g.restore(); g.beginPath(); g.ellipse(0,0,long,tall,0,0,7); outline();
+  g.beginPath(); g.moveTo(-.05,.12); g.quadraticCurveTo(-.5,.25+wag*.5,-.5,.6+wag*.5); g.quadraticCurveTo(-.05,.6,.15,.3); g.closePath(); g.fillStyle = body; g.fill(); outline();   // 胸鳍
+  const ex = long*.58, ey = -tall*.26; oval(ex,ey,.2,.21,"#fff"); oval(ex+.06,ey+.01,.11,.13,"#10202a"); oval(ex+.09,ey-.05,.04,.04,"#fff");
+  g.strokeStyle = "#10202a"; g.lineCap = "round"; g.lineWidth = .07; const mx = long*.72, my = tall*.3;
+  if (mood > 0){   // 凶：皱眉、露牙
+    g.beginPath(); g.moveTo(ex-.24,ey-.32); g.lineTo(ex+.22,ey-.15); g.stroke();
+    g.fillStyle = "#7a1420"; g.beginPath(); g.moveTo(long*.95,my*.5); g.lineTo(long*.42,my); g.quadraticCurveTo(long*.6,my+.3,long*.86,my+.12); g.closePath(); g.fill();
+    g.fillStyle = "#fff"; for (let i = 0; i < 3; i++){ const x = long*(.88-i*.13), y = my*(.58+i*.13); g.beginPath(); g.moveTo(x,y); g.lineTo(x-.1,y+.03); g.lineTo(x-.05,y+.17); g.fill(); }
+  } else if (chomp > 0) oval(mx+.12,my*.7,.2,.2,"#7a1420");
+  else { g.beginPath(); g.arc(mx-.02,my-.05,.17,.25,mood < 0 ? 2.5 : 1.7); g.stroke(); }
+}
+const SUITS = [["#ff9d2e","#fff3d6"],["#ff6f4e","#ffe9c9"],["#ff5fa2","#ffe0f0"],["#b86bff","#f0dcff"],["#4f8dff","#dcecff"],["#18b8a6","#d9fff6"],["#e2b100","#fff7c2"]];
+function place(f, body, belly, kind, mood){
+  const s = f.show*zoom;
+  g.save(); g.translate(W/2 + (f.x-me.x)*zoom, H/2 + (f.y-me.y)*zoom); g.scale(f.dir*s, s); g.rotate(f === me ? me.tilt : Math.max(-.5, Math.min(.5, f.vy*.5)));
+  drawFish(kind, body, belly, f.t, mood, f.chomp || 0, "#0a2a3d99"); g.restore();
+}
+// 背景的气泡和水草随游动移动，远近速度不同
+let bubbles = [], shift = 0;
+function drift(dx, dy){ shift += dx*.18; for (const b of bubbles){ b.x -= dx*b.d; b.y -= dy*b.d; } }
+function backdrop(dt){
+  const sea = g.createLinearGradient(0,0,0,H); sea.addColorStop(0,"#37b6e6"); sea.addColorStop(.55,"#1383b8"); sea.addColorStop(1,"#0a4f7c"); g.fillStyle = sea; g.fillRect(0,0,W,H);
+  for (let i = 0; i < 5; i++){ const x = W*(i*.24 - .05) + Math.sin(clock*.25+i)*30; g.fillStyle = "#ffffff10"; g.beginPath(); g.moveTo(x,0); g.lineTo(x+60,0); g.lineTo(x-60,H); g.lineTo(x-230,H); g.fill(); }
+  const gap = 150, n = Math.ceil(W/gap) + 2, off = ((shift % gap) + gap) % gap, first = Math.floor(shift/gap);
+  for (let i = -1; i < n; i++){ const id = first + i, h = 90 + ((id*37 % 100) + 100) % 100, x = i*gap - off + 40; g.strokeStyle = "#0b6a6055"; g.lineWidth = 16; g.lineCap = "round";
+    for (const s of [-18,12]){ g.beginPath(); g.moveTo(x+s,H+10); g.bezierCurveTo(x+s-25,H-h*.4, x+s+25+Math.sin(clock+id)*10,H-h*.7, x+s+Math.sin(clock*.8+id)*18,H-h*(s < 0 ? 1 : .7)); g.stroke(); } }
+  while (bubbles.length < 40) bubbles.push({ x:rand(0,W), y:rand(0,H), r:rand(2,8), d:rand(.25,.9) });
+  for (const b of bubbles){
+    b.y -= (12 + b.r*3)*dt; b.x = ((b.x % (W+20)) + W+20) % (W+20); b.y = ((b.y % (H+20)) + H+20) % (H+20);
+    g.strokeStyle = "#ffffff66"; g.lineWidth = 1.5; g.beginPath(); g.arc(b.x-10, b.y-10, b.r, 0, 7); g.stroke();
+  }
+}
+function draw(dt){
+  const d = devicePixelRatio || 1, cw = Math.round(cv.clientWidth*d), chh = Math.round(cv.clientHeight*d);
+  if (cv.width !== cw || cv.height !== chh){ cv.width = cw; cv.height = chh; }
+  W = Math.max(1, cv.clientWidth); H = Math.max(1, cv.clientHeight);
+  g.setTransform(d,0,0,d,0,0); backdrop(dt);
+  if (!me || state === "menu") return;
+  const order = [...fish].sort((a,b) => a.show - b.show);
+  for (const f of order) place(f, f.look[0], f.look[1], f.kind, canEat(f,me) ? 1 : canEat(me,f) ? -1 : 0);
+  for (const p of bits){ g.globalAlpha = p.life; oval(W/2+(p.x-me.x)*zoom, H/2+(p.y-me.y)*zoom, p.s, p.s, p.color); } g.globalAlpha = 1;
+  if (state !== "over" || lives > 0){
+    const R = me.show*zoom*1.75; const halo = g.createRadialGradient(W/2,H/2,R*.4,W/2,H/2,R); halo.addColorStop(0,"#fff6a8aa"); halo.addColorStop(1,"#fff6a800"); oval(W/2,H/2,R,R,halo);   // 光圈：一眼认出自己
+    if (safe > 0 && Math.sin(clock*14) > .3) g.globalAlpha = .45;
+    const [a,b] = SUITS[Math.floor((level-1)/3) % SUITS.length]; place(me, a, b, 0, -1); g.globalAlpha = 1;
+  }
+}
+
+/* ---------- 成绩记录 ---------- */
+const store = {
+  get(k, d){ try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
+};
+const online = () => !!(FIREBASE.projectId && FIREBASE.apiKey);
+const DOCS = () => `projects/${FIREBASE.projectId}/databases/(default)/documents`;
+async function firestore(method, body){
+  const r = await fetch(`https://firestore.googleapis.com/v1/${DOCS()}:${method}?key=${encodeURIComponent(FIREBASE.apiKey)}`,
+    { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body), signal:AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined });
+  if (!r.ok){ const e = new Error("firestore " + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+const upload = row => firestore("commit", { writes:[{
+  update:{ name:`${DOCS()}/${COLLECTION}/${row.id}`, fields:{ name:{stringValue:row.name}, score:{integerValue:String(row.score)}, level:{integerValue:String(row.level)} } },
+  updateTransforms:[{ fieldPath:"at", setToServerValue:"REQUEST_TIME" }],
+  currentDocument:{ exists:false }
+}]}).catch(e => { if (e.status !== 409) throw e; });   // 409：上次其实已经存进去了
+let flushing = null;
+function flush(){   // 把还没传上去的成绩补传；没网时下次再试
+  if (!online()) return Promise.resolve();
+  return flushing ??= (async () => {
+    for (const row of store.get("fishPending", [])){
+      await upload(row);
+      store.set("fishPending", store.get("fishPending", []).filter(r => r.id !== row.id));
+    }
+  })().finally(() => { flushing = null; });
+}
+async function saveScore(name){
+  const row = { id:Date.now().toString(36) + Math.random().toString(36).slice(2,12), name, score, level:Math.min(200, level), at:Date.now() };
+  store.set("fishHistory", [row, ...store.get("fishHistory", [])].slice(0, 200));
+  if (!online()) return;
+  store.set("fishPending", [...store.get("fishPending", []), row]);
+  await flush();
+}
+const VIEWS = { top:"排行榜", recent:"最近记录", mine:"我的记录" };
+async function loadScores(view){
+  const me = store.get("fishName", "");
+  if (!online()){
+    const all = store.get("fishHistory", []);
+    if (view === "top") return [...all].sort((a,b) => b.score - a.score).slice(0,10);
+    return (view === "mine" ? all.filter(r => r.name === me) : all).slice(0,20);
+  }
+  const q = { from:[{ collectionId:COLLECTION }] }, by = f => [{ field:{ fieldPath:f }, direction:"DESCENDING" }];
+  if (view === "top") Object.assign(q, { orderBy:by("score"), limit:10 });
+  else if (view === "recent") Object.assign(q, { orderBy:by("at"), limit:20 });
+  else Object.assign(q, { where:{ fieldFilter:{ field:{ fieldPath:"name" }, op:"EQUAL", value:{ stringValue:me } } }, limit:200 });
+  const rows = (await firestore("runQuery", { structuredQuery:q })).filter(r => r.document).map(({ document:{ fields:f } }) =>
+    ({ name:f.name.stringValue, score:+f.score.integerValue, level:+f.level.integerValue, at:Date.parse(f.at.timestampValue) }));
+  return view === "mine" ? rows.sort((a,b) => b.at - a.at).slice(0,20) : rows;
+}
+async function showScores(view, back, note=""){
+  show("成绩记录", "", back);
+  const card = $("card"), p = card.querySelector("p");
+  p.textContent = note || (online() ? "所有玩家的成绩" : "只记在这台设备上");
+  const tabs = document.createElement("div"); tabs.className = "tabs";
+  for (const [k, label] of Object.entries(VIEWS)){ const b = document.createElement("button"); b.textContent = label; b.className = k === view ? "on" : ""; b.onclick = () => showScores(k, back); tabs.appendChild(b); }
+  const table = document.createElement("table"); p.after(tabs, table);
+  const message = t => { table.textContent = ""; table.insertRow().insertCell().textContent = t; };
+  message("读取中…");
+  try {
+    const rows = await loadScores(view);
+    if (!rows.length) return message("还没有记录");
+    table.textContent = "";
+    rows.forEach((r,i) => {   // 一律用 textContent，别人的名字不会被当成网页代码
+      const tr = table.insertRow(), d = new Date(r.at), cell = (t, c) => { const td = tr.insertCell(); td.textContent = t; td.className = c || ""; };
+      if (view === "top") cell(["🥇","🥈","🥉"][i] || i+1);
+      cell(r.name); cell(lengthText(r.score), "n"); cell(r.level + " 级", "d");
+      cell(`${d.getMonth()+1}月${d.getDate()}日 ${d.getHours()}:${String(d.getMinutes()).padStart(2,"0")}`, "d");
+    });
+  } catch(e){ message("暂时连不上，请稍后再试"); }
+}
+
+/* ---------- 界面 ---------- */
+function show(title, text, buttons){
+  const card = $("card"); card.textContent = "";
+  const h = document.createElement("h1"), p = document.createElement("p"); h.textContent = title; p.textContent = text; p.style.whiteSpace = "pre-line"; card.append(h,p);
+  for (const [label, fn, cls] of buttons){ const b = document.createElement("button"); b.textContent = label; b.className = cls || ""; b.onclick = fn; card.appendChild(b); }
+  $("overlay").hidden = false;
+}
+function finish(title){
+  state = "over"; hud();
+  const again = [["再玩一局", newGame], ["回首页", menu, "alt"]];
+  let sending = false;
+  const submit = async () => {
+    const name = input.value.trim().slice(0,12);
+    if (!name) return input.focus();
+    if (sending) return; sending = true;
+    store.set("fishName", name);
+    let note = "";
+    try { await saveScore(name); } catch(e){ note = "现在连不上，成绩先存在这台设备上，下次会自动补传"; }
+    showScores("top", again, note);
+  };
+  const input = document.createElement("input");
+  show(title, `最大长到 ${lengthText(score)}` + (online() ? "\n名字和成绩会公开显示" : ""), [["记录成绩", submit], ["再玩一局", newGame], ["回首页", menu, "alt"]]);
+  input.id = "name"; input.maxLength = 12; input.placeholder = "请输入名字"; input.autocomplete = "off"; input.value = store.get("fishName", "");
+  input.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) submit(); };
+  $("card").querySelector("p").after(input);
+}
+function menu(){
+  state = "menu"; me = null; level = 1; lives = 3; hud();
+  show("小鱼长大记", "移动鼠标，或者用手指按住屏幕，小鱼就会游过去。\n吃掉微笑的小鱼会长大，\n躲开露牙齿的大鱼。\n别的鱼吃了鱼也会长大！",
+    [["开始", newGame], ["🏆 成绩记录", () => showScores("top", [["返回", menu]]), "alt"]]);
+}
+function pause(){
+  if (state !== "play") return;
+  state = "pause"; keys.clear();
+  show("暂停中", "", [["继续", resume], ["结束并记录成绩", () => finish("这局结束"), "alt"]]);
+}
+function resume(){ if (state === "pause"){ state = "play"; safe = Math.max(safe, 1.5); $("overlay").hidden = true; } }
+const point = e => { const r = cv.getBoundingClientRect(); aim = { x:e.clientX-r.left, y:e.clientY-r.top }; keys.clear(); };
+cv.addEventListener("pointermove", point); cv.addEventListener("pointerdown", point);
+for (const t of ["pointerup","pointercancel"]) cv.addEventListener(t, e => { if (e.pointerType !== "mouse") aim = null; });   // 手指抬起就停下
+cv.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") aim = null; });
+$("pause").onclick = pause;
+$("sound").onclick = () => { soundOn = !soundOn; $("sound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
+document.querySelectorAll("header button").forEach(b => b.addEventListener("click", () => b.blur()));
+addEventListener("keydown", e => {
+  if (state !== "play") return;
+  if (e.key.startsWith("Arrow")){ e.preventDefault(); keys.add(e.key); }
+  else if (e.key === " " || e.key === "Escape"){ e.preventDefault(); if (!e.repeat) pause(); }
+});
+addEventListener("keyup", e => { keys.delete(e.key); if (!keys.size && e.key.startsWith("Arrow")) aim = null; });
+addEventListener("blur", () => keys.clear());
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+
+let last = 0;
+function loop(now){
+  const dt = Math.min(.05, Math.max(0, (now-last)/1000)); last = now;
+  if (state === "play"){ update(dt); hud(); } else clock += dt;
+  draw(dt); requestAnimationFrame(loop);
+}
+menu(); flush().catch(() => {}); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
