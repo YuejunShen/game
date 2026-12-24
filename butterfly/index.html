@@ -602,6 +602,7 @@ let G, C, R, level = 0, score = 0, levelStartScore = 0, sel = null, hintPair = n
 let wind = 0;
 let timeLeft = 0, state = "menu", hints = 3, shuffles = 3, combo = 0, lastMatch = 0;
 let cw = 40, ch = 56, ox = 0, oy = 0;
+const OPEN_ALL = true;   // true：全部关卡可选；false：过一关解锁下一关（进度照常保存）
 let unlocked = 1; try { unlocked = Math.min(LEVELS.length, +localStorage.getItem("butterflyUnlocked") || 1); } catch(e){}
 try {
   if (unlocked === 18 && !localStorage.getItem("butterflyLevels")){ unlocked = 19; localStorage.setItem("butterflyUnlocked", 19); }
@@ -1181,10 +1182,11 @@ function menu(){
 <p>找出两只<b>一模一样</b>的蝴蝶，<br>连起来它们就会张开翅膀飞走。<br>连线最多拐两次弯，清空棋盘即过关。<br>5 秒内接连配对有连击奖励！</p>
 <div class="levels" id="levels"></div>
 <button id="rankBtn">🏆 排行榜</button>
-<p style="font-size:13px;color:#777">过关后解锁下一关<br>快捷键：H 提示 · R 重排 · 空格 暂停</p>`, []);
+<p style="font-size:13px;color:#777">${OPEN_ALL ? "点任意一关开始" : "过关后解锁下一关"}<br>快捷键：H 提示 · R 重排 · 空格 暂停</p>`, []);
   LEVELS.forEach((L, i) => {
     const b = document.createElement("button");
-    b.textContent = i < unlocked ? i+1 : "🔒"; b.title = L.name; b.disabled = i >= unlocked;
+    const open = OPEN_ALL || i < unlocked;
+    b.textContent = open ? i+1 : "🔒"; b.title = L.name; b.disabled = !open;
     b.onclick = () => { audio(); level = i; score = 0; startLevel(); };
     $("levels").appendChild(b);
   });
