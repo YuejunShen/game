@@ -32,6 +32,9 @@ td.d{white-space:nowrap;color:#5d7480;font-size:16px}
 #growFill{height:100%;width:0;background:#ff9d2e}
 #hearts{font-size:26px;letter-spacing:2px}
 canvas{cursor:crosshair}
+#guide{text-align:left;margin-bottom:10px}
+#guide>div{display:flex;gap:14px;align-items:center;font-size:19px;line-height:1.4;margin:9px 0}
+#guide b{font-size:22px;color:#0a6aa1}
 </style>
 </head>
 <body>
@@ -69,7 +72,7 @@ let level = 1, score = 5, lives = 3, stage = 0, fade = 1, safe = 0, shake = 0, c
 let aim = null;               // 鼠标或手指在画布上的位置，小鱼会一直游到这里
 const keys = new Set();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const canEat = (a, b) => a.r > b.r*BIGGER;
+const canEat = (a, b) => power.star > 0 && (a === me || b === me) ? a === me : a.r > b.r*BIGGER;   // 吃了金海星，几秒钟内什么都能吃
 const lengthOf = r => Math.min(1e12, Math.round(5*r/START_R));
 const lengthText = cm => cm < 100 ? cm + " 厘米" : cm < 100000 ? (cm/100).toFixed(cm < 1000 ? 2 : 1) + " 米" : (cm/100000).toFixed(2) + " 公里";
 const levelOf = r => 1 + Math.floor(Math.log(r/START_R)/Math.log(STEP) + 1e-9);
@@ -100,7 +103,7 @@ function spawn(inside){
 }
 function newGame(){
   me = { r:START_R, show:START_R, x:0, y:0, vx:0, vy:0, dir:1, face:1, tilt:0, t:0, eye:0, open:0, gulp:1, sp:PLAYER[0] };
-  level = 1; score = 5; lives = 3; safe = 3; stage = 0; fade = 1; shake = 0; fish = []; bits = []; swallowed = []; aim = null; ahead = 0; keys.clear();
+  level = 1; score = 5; lives = 3; safe = 3; stage = 0; fade = 1; shake = 0; fish = []; bits = []; swallowed = []; aim = null; ahead = 0; keys.clear(); resetThings();
   zoom = wantZoom(); for (let i = 0; i < 60 && fish.length < 16; i++) spawn(true);
   state = "play"; $("overlay").hidden = true; hud();
 }
@@ -121,9 +124,12 @@ function pose(f, dt){
   f.gulp = Math.min(1, f.gulp + dt*2.2); f.show += (f.r - f.show)*Math.min(1, dt*6);
 }
 function movePlayer(dt){
+  if (me.hooked) return;
+  me.stun = Math.max(0, (me.stun || 0) - dt);
   const s = room(), k = Math.min(1, dt*10), top = 680*unit();
   let wx = 0, wy = 0;
-  if (keys.size){
+  if (me.stun > 0){ wx = Math.sin(clock*50)*60; }
+  else if (keys.size){
     wx = ((keys.has("ArrowRight") ? 1 : 0) - (keys.has("ArrowLeft") ? 1 : 0))*330; wy = ((keys.has("ArrowDown") ? 1 : 0) - (keys.has("ArrowUp") ? 1 : 0))*330;
   } else if (aim){   // 直接游到指针所在的位置，越近越慢，到了就停在那里
     wx = (aim.x - W/2 - me.x*zoom)*7; wy = (aim.y - H/2 - me.y*zoom)*7;
@@ -137,9 +143,11 @@ function movePlayer(dt){
   pose(me, dt);
 }
 function moveFish(f, dt){
+  if (f.hooked) return;
+  if (f.stun > 0){ f.stun -= dt; f.vx *= 1 - dt*3; f.vy *= 1 - dt*3; f.x += f.vx/zoom*dt; pose(f, dt); f.tilt += Math.sin(clock*40)*.05; return; }
   const s = room(), seen = 170*unit()/zoom + f.r*1.6;
   let threat = null, prey = null, td = 1e99, pd = 1e99, ax = 0, ay = 0, mates = 0;
-  for (const o of me && !(safe > 0 || (level < 8 && f.r > me.r)) ? [...fish, me] : fish) if (o !== f && !o.gone){   // 8 级以前大鱼不会主动来追玩家
+  for (const o of me && !me.hooked && !(guarded() || (level < 8 && f.r > me.r)) ? [...fish, me] : fish) if (o !== f && !o.gone){   // 8 级以前大鱼不会主动来追玩家
     const dx = o.x-f.x, dy = o.y-f.y, d = Math.hypot(dx,dy) || 1e-6, gap = d - o.r - f.r;
     if (f.school && o.school && o.sp === f.sp && d < f.r*11){ mates++; ax += o.vx*.012 + dx/d*(d < f.r*2.6 ? -1.2 : .35); ay += o.vy*.012 + dy/d*(d < f.r*2.6 ? -1.2 : .35); }   // 成群：同向、靠近、又不挤在一起
     if (gap > seen) continue;
@@ -151,9 +159,11 @@ function moveFish(f, dt){
   f.turn -= dt; f.full -= dt; f.stay -= dt;
   if (f.stay < 0 && f.r > base()*BIGGER) f.leave = true;   // 大鱼待一阵就游走，换别的来
   let v = 58, open = 0;
+  const bait = !threat && !f.leave && f.eye % 10 < 5 && things.find(h => h.type === "hook" && !h.caught && (h.phase === "wait" || h.phase === "down") && Math.hypot(h.x-at(f)[0], h.y-at(f)[1]) < 210*unit());   // 闻到鱼饵
   if (f.leave){ f.a = f.x < 0 ? Math.PI : 0; v = 150; }
   else if (threat){ f.a = Math.atan2(f.y-threat.y, f.x-threat.x); v = 165; }
   else if (prey){ f.a = Math.atan2(prey.y-f.y, prey.x-f.x); v = prey === me ? 78 + Math.min(75, level*2) : 160; if (pd < f.r*1.3) open = 1; }
+  else if (bait){ const [x,y] = at(f); f.a = Math.atan2(bait.y-y, bait.x-x); v = 85; }
   else if (f.turn <= 0){ f.turn = rand(1.4,3.8); f.a = (Math.random() < .5 ? 0 : Math.PI) + rand(-.55,.55); }
   let wx = Math.cos(f.a) + (mates ? ax/mates : 0), wy = Math.sin(f.a) + (mates ? ay/mates : 0);
   if (!f.leave){   // 快到边了就往回转
@@ -174,16 +184,19 @@ function moveFish(f, dt){
 function update(dt){
   clock += dt; safe = Math.max(0, safe - dt); shake = Math.max(0, shake - dt*2.2); fade = Math.min(1, fade + dt*.6);
   if (me) movePlayer(dt);
-  fish.forEach(f => moveFish(f, dt));
+  fish.forEach(f => moveFish(f, power.ice > 0 ? dt*.3 : dt));
+  if (me && moveThings(dt)) return;
   const huge = base()*3;
-  for (const a of fish) if (!a.gone && !a.leave && a.full <= 0 && a.r < huge && a.r*zoom < 125*unit()) for (const b of fish)
+  for (const a of fish) if (!a.gone && !a.leave && !a.hooked && !(a.stun > 0) && a.full <= 0 && a.r < huge && a.r*zoom < 125*unit()) for (const b of fish)
     if (a !== b && !b.gone && canEat(a,b) && Math.hypot(a.x-b.x, a.y-b.y) < a.r*1.05 + b.r*.35){ eat(a, b, .4); a.full = 3; break; }
-  if (me) for (const f of fish) if (!f.gone){
+  if (me && !me.hooked) for (const f of fish) if (!f.gone){
     const d = Math.hypot(f.x-me.x, f.y-me.y);
     if (canEat(me,f) && d < me.r*1.1 + f.r*.55){
-      const v = f.r/me.r; eat(me, f, .1); splash(f.x, f.y, SPECIES[f.sp].flank, 9);
+      const v = Math.min(1, f.r/me.r); combo++; comboT = 1.8;
+      if (combo > 1){ const [x,y] = at(f); pop(x, y - 20*unit(), "×" + combo); tone(440*Math.pow(1.0595, Math.min(24, combo*2)), .12, .2, .06); }   // 连着吃：长得更快
+      eat(me, f, .065*(1 + .08*Math.min(6, combo-1))); me.r = Math.min(me.r, me.show*1.25); splash(f.x, f.y, SPECIES[f.sp].flank, 9);
       tone(360 + 420*v, 0, .12, .1); tone(720 + 300*v, .06, .13, .05);
-    } else if (canEat(f,me) && !f.leave && safe <= 0 && d < f.r*.85 + me.r*.3){ if (bitten(f)) return; }
+    } else if (canEat(f,me) && !f.leave && !f.hooked && !(f.stun > 0) && !guarded() && d < f.r*.85 + me.r*.3){ if (bitten(f)) return; }
   }
   swallowed = swallowed.filter(s => (s.t += dt*6) < 1);
   fish = fish.filter(f => !f.gone && Math.abs(f.x) < room().x + f.r*12);
@@ -195,24 +208,147 @@ function update(dt){
   score = Math.max(score, lengthOf(me.r));
   const now = levelOf(me.r);
   if (now > level){
-    if (Math.floor(now/3) > Math.floor(level/3) && lives < 3) lives++;   // 每升三级补一颗心
+    if (Math.floor(now/2) > Math.floor(level/2) && lives < 3) lives++;   // 每升两级补一颗心
     level = now; splash(me.x, me.y, "#ffe94a", 26, 260); [523,659,784,1047].forEach((f,i) => tone(f, i*.08, .35, .09));
     const next = Math.floor((level-1)/PER_STAGE);
     if (next > stage){ stage = next; ahead = 0; me.sp = PLAYER[stage % PLAYER.length]; fade = 0; safe = Math.max(safe, 4); puff(me, 14); [392,523,659,784,1047,1319].forEach((f,i) => tone(f, .3 + i*.1, .5, .08)); }
   }
 }
-function bitten(f){   // 被咬：掉一颗心，弹开，变小一点，闪几秒不会再被咬
-  if (level >= 4) lives--;   // 前三级当练习，不掉心
-  f.full = 4; f.open = 1; shake = 1; tone(170, 0, .35, .13); tone(120, .12, .4, .1); splash(me.x, me.y, "#ffffff", 18, 220); puff(me, 6);
-  if (lives <= 0){ swallowed.push({ f:me, by:f, t:0 }); finish("被大鱼吃掉啦"); return true; }
-  const a = Math.atan2(me.y-f.y, me.x-f.x); me.vx = Math.cos(a)*900; me.vy = Math.sin(a)*900;
-  me.r = Math.max(START_R*Math.pow(GROW, stage)*.95, me.r*.92); level = Math.min(level, Math.max(1, levelOf(me.r))); safe = 4;
-  return false;
+function bitten(f){
+  f.full = 4; f.open = 1; const over = hurt(f.x, f.y, "被大鱼吃掉啦");
+  if (over) swallowed.push({ f:me, by:f, t:0 });
+  return over;
 }
 function hud(){
   $("level").textContent = level; $("size").textContent = lengthText(me ? lengthOf(me.r) : 5); $("place").textContent = scene(stage).name;
   $("hearts").textContent = "❤️".repeat(Math.max(0,lives)) + "🤍".repeat(3 - Math.max(0,lives));
   const k = me ? Math.max(0, Math.log(me.r/START_R)/Math.log(STEP)) : 0; $("growFill").style.width = (k - Math.floor(k + 1e-9))*100 + "%";
+}
+
+/* ---------- 道具和危险 ----------
+   这些东西的位置都用屏幕像素（画面就是水域），大小随 unit() 缩放。随等级一样一样地出现。 */
+let things = [], pops = [], power = {}, due = {}, combo = 0, comboT = 0, fight = 0;
+const PLAN = {              // 从几级开始、同时最多几个、隔多少秒来一个
+  clam:[1,1,10,18], gift:[2,2,8,13], hook:[3,1,11,18], mine:[5,1,10,17], jelly:[13,3,6,11]
+};
+const POWERS = { star:7, vortex:8, ice:7 }, BLAST = 160;
+const guarded = () => safe > 0 || power.star > 0;
+const toWorld = (x, y) => [(x-W/2)/zoom, (y-H/2)/zoom];
+const count = type => things.filter(o => o.type === type).length;
+function resetThings(){ things = []; pops = []; power = { star:0, vortex:0, ice:0 }; due = { clam:4, gift:3, hook:4, mine:3, jelly:3 }; combo = comboT = fight = 0; }
+resetThings();
+function make(type, x=rand(.12,.88)*W){
+  const u = unit(), side = pick([-1,1]);
+  if (type === "clam") return { type, x, y:H - FLOOR*u + 10*u, t:0, open:0, pearl:true, life:24 };
+  if (type === "gift") return { type, x, y:H + 30, t:rand(0,7), kind:pick(["star","shield","vortex","ice", ...(lives < 3 ? ["heart","heart","heart"] : [])]) };
+  if (type === "hook") return { type, x, y:-20, side:x < W/2 ? 1 : -1, t:0, boat:0, phase:"come", depth:rand(.35,.7)*H, hold:rand(6,9), caught:null };
+  if (type === "mine") return { type, x:side < 0 ? W + 30 : -30, y:rand(.25,.62)*H, vx:-side*-30*u, vy:0, drift:side*30*u, t:rand(0,7), fuse:null };
+  return { type, x, y:H + 60, t:rand(0,7), tint:Math.random()*3|0, size:rand(.8,1.25) };
+}
+function pop(x, y, text){ pops.push({ x, y, text, life:1 }); }
+function chime(notes, vol=.08){ notes.forEach((f,i) => tone(f, i*.07, .3, vol)); }
+function tug(px){ if (me && me.hooked) fight += px/unit()/1100; }     // 被钩住时，晃鼠标或手指就是在挣扎
+function take(kind){
+  if (kind === "heart") lives = Math.min(3, lives + 1);
+  else if (kind === "shield") safe = Math.max(safe, 10);
+  else power[kind] = POWERS[kind];
+  splash(me.x, me.y, { heart:"#ff6b7f", star:"#ffd84a", shield:"#7cc8ff", vortex:"#b6f3ff", ice:"#e6fbff" }[kind], 22, 240); chime([659,784,988,1319]);
+}
+function hurt(x, y, why){   // 受伤：掉一颗心，弹开，变小一点，闪几秒不会再受伤。返回 true 表示这局结束
+  if (level >= 4) lives--;   // 前三级当练习，不掉心
+  shake = 1; tone(170, 0, .35, .13); tone(120, .12, .4, .1); splash(me.x, me.y, "#ffffff", 18, 220); puff(me, 6);
+  if (lives <= 0){ finish(why); return true; }
+  const a = Math.atan2(me.y-y, me.x-x); me.vx = Math.cos(a)*900; me.vy = Math.sin(a)*900;
+  me.r = Math.max(START_R*Math.pow(GROW, stage)*.95, me.r*.92); level = Math.min(level, Math.max(1, levelOf(me.r))); safe = 5;
+  return false;
+}
+function hang(f, h, dt){   // 挂在鱼钩上：嘴对着钩子，头朝上，使劲扭
+  const [x,y] = toWorld(h.x, h.y), k = Math.min(1, dt*14);
+  f.x += (x - f.dir*.48*f.r - f.x)*k; f.y += (y + 1.24*f.r - f.y)*k; f.vx = f.vy = 0;
+  f.tilt += (-1.2 + Math.sin(f.t*.7)*.22 - f.tilt)*k; f.effort = 1; f.open = 1; f.t += dt*20; f.eye += dt; f.face += (f.dir - f.face)*k; f.show += (f.r - f.show)*Math.min(1, dt*6);
+}
+function moveHook(h, dt){
+  const u = unit(), [mx,my] = at(me); h.t += dt;
+  if (h.phase === "come"){ if ((h.boat += dt/1.3) >= 1){ h.boat = 1; h.phase = "down"; } }
+  else if (h.phase === "down"){ h.y += 95*u*dt; if (h.y >= h.depth) h.phase = "wait"; }
+  else if (h.phase === "wait"){ h.y = h.depth + Math.sin(h.t*1.6)*7*u; if ((h.hold -= dt) < 0) h.phase = "up"; }
+  else if (h.phase === "up"){ h.y -= (h.caught === me ? 62 : h.caught ? 115 : 170)*u*dt; }
+  else if ((h.boat -= dt/1.3) <= 0) h.done = true;
+  const f = h.caught;
+  if (!f && (h.phase === "down" || h.phase === "wait")){
+    const close = q => { const [x,y] = at(q); return Math.hypot(x-h.x, y-h.y) < q.r*zoom*.85 + 8*u; };
+    const got = !guarded() && close(me) ? me : fish.find(q => !q.gone && !q.leave && close(q));
+    if (got){ h.caught = got; got.hooked = h; h.phase = "up"; fight = 0; tone(880, 0, .12, .1); tone(660, .1, .16, .1); }
+  }
+  if (f === me){
+    if (keys.size || (aim && Math.hypot(aim.x-mx, aim.y-my) > 60*u)) fight += dt*.15;   // 光是往别处拉也有一点用
+    hang(me, h, dt);
+    if (fight >= 1){ me.hooked = null; h.caught = null; safe = Math.max(safe, 3); splash(me.x, me.y, "#ffffff", 16, 240); chime([523,784,1047]); }
+    else if (h.y < 34*u){ me.hooked = null; h.caught = null; h.phase = "go"; return hurt(me.x, me.y - 1, "被钓走啦"); }
+  } else if (f){
+    if (f.gone){ h.caught = null; } else { hang(f, h, dt); if (h.y < 24*u){ f.gone = true; h.caught = null; } }   // 别的鱼也会上钩
+  }
+  if (h.phase === "up" && h.y < 10*u && !h.caught) h.phase = "go";
+  return false;
+}
+function explode(m){
+  const R = BLAST*unit(); m.done = true; shake = 1.5; boomSound(); things.push({ type:"boom", x:m.x, y:m.y, t:0 });
+  for (let i = 0; i < 26; i++) bubbles.push({ x:m.x + rand(-R,R)*.5, y:m.y + rand(-R,R)*.5, r:rand(2,9), t:rand(0,7) });
+  for (const f of fish){ const [x,y] = at(f); if (f.gone || Math.hypot(x-m.x, y-m.y) > R + f.r*zoom*.35) continue;
+    f.gone = true; splash(f.x, f.y, SPECIES[f.sp].flank, 10, 260);   // 被炸到的鱼变成鱼食，谁手快谁吃
+    for (let i = 0, n = f.r > me.r*BIGGER ? 5 : 1; i < n && count("food") < 24; i++){ const a = rand(0,7), v = rand(30,120); things.push({ type:"food", x, y, vx:Math.cos(a)*v, vy:Math.sin(a)*v, t:rand(0,7), life:10 }); }
+  }
+  for (const o of things) if (o.type === "mine" && !o.done && Math.hypot(o.x-m.x, o.y-m.y) < R*1.2) o.fuse = Math.min(o.fuse ?? 9, .18);
+  const [x,y] = at(me); return !guarded() && Math.hypot(x-m.x, y-m.y) < R*.92 ? hurt(...toWorld(m.x, m.y), "被水雷炸到啦") : false;
+}
+function moveThings(dt){   // 返回 true 表示这局结束
+  const u = unit();
+  for (const k in power) power[k] = Math.max(0, power[k] - dt);
+  comboT -= dt; if (comboT <= 0) combo = 0;
+  for (const k in PLAN){ const [from, most, a, b] = PLAN[k], room_ = most + (stage >= 4 && (k === "hook" || k === "mine") ? 1 : 0);
+    if (level >= from && count(k) < room_ && (due[k] -= dt) < 0){ due[k] = rand(a,b); things.push(make(k)); } }
+  for (const o of [...things]){
+    const [mx,my] = at(me), mr = me.r*zoom, d = Math.hypot(o.x-mx, o.y-my); o.t += o.type === "hook" ? 0 : dt;
+    if (o.type === "hook"){ if (moveHook(o, dt)) return true; }
+    else if (o.type === "gift"){
+      o.y -= 36*u*dt; o.x += Math.sin(o.t*1.3)*16*u*dt; if (o.y < -30) o.done = true;
+      if (!me.hooked && d < mr*.9 + 27*u){ o.done = true; take(o.kind); }
+    } else if (o.type === "clam"){
+      o.life -= dt; if (o.life < 0) o.done = true;
+      o.open += ((o.pearl && o.life > 1.2 ? o.t % 5.6 < 3.6 : false) ? 1 - o.open : -o.open)*Math.min(1, dt*3.2);
+      if (o.pearl && o.open > .55 && !me.hooked && Math.abs(o.x-mx) < mr + 22*u && Math.abs(o.y-my) < mr*.8 + 28*u){
+        o.pearl = false; o.life = 2.2; me.r *= Math.sqrt(STEP); me.gulp = 0; splash(...toWorld(o.x, o.y-14*u), "#fff6ff", 24, 220); chime([784,988,1175,1568]); }
+    } else if (o.type === "mine"){
+      const k = Math.min(1, dt*1.3); o.vx += (o.drift - o.vx)*k; o.vy += (Math.sin(o.t*1.1)*12*u - o.vy)*k;
+      o.x += o.vx*dt; o.y = clamp(o.y + o.vy*dt, 40*u, H - (FLOOR + 30)*u);
+      if (o.fuse === null && (o.x < -60 || o.x > W + 60)) o.done = true;
+      if (o.fuse === null){
+        const hit = !me.hooked && d < mr*.8 + 22*u, other = fish.some(f => { const [x,y] = at(f); return !f.gone && !f.hooked && f.r*zoom > 40*u && Math.hypot(x-o.x, y-o.y) < f.r*zoom*.7 + 22*u; });
+        if (hit){ const a = Math.atan2(o.y-my, o.x-mx); o.vx = Math.cos(a)*430*u; o.vy = Math.sin(a)*430*u; tone(300, 0, .1, .1); }   // 把水雷顶出去，可以顶向大鱼
+        if (hit || other) o.fuse = 1.25;
+      } else {
+        const before = Math.ceil(o.fuse*6); o.fuse -= dt; if (Math.ceil(o.fuse*6) !== before) tone(1200, 0, .05, .05);
+        if (o.fuse <= 0 && explode(o)) return true;
+      }
+    } else if (o.type === "jelly"){
+      const slow_ = power.ice > 0 ? .3 : 1; o.y -= (16 + 26*Math.max(0, Math.sin(o.t*2.2)))*u*slow_*dt; o.x += Math.sin(o.t*.5)*12*u*slow_*dt; if (o.y < -90*u) o.done = true;
+      const R = 30*o.size*u;
+      if (!guarded() && !me.hooked && !(me.stun > 0) && d < mr*.7 + R*.8){ me.stun = 1; safe = Math.max(safe, 2.4); shake = .4; splash(me.x, me.y, "#d9b8ff", 14, 200); tone(1500,0,.06,.05); tone(900,.07,.06,.05); tone(1400,.14,.08,.05); }   // 麻一下，不掉心
+      for (const f of fish) if (!f.hooked && !(f.stun > 0) && !(f.immune > clock)){ const [x,y] = at(f); if (Math.hypot(x-o.x, y-o.y) < f.r*zoom*.5 + R*.7){ f.stun = 1.4; f.immune = clock + 5; } }
+    } else if (o.type === "food"){
+      o.life -= dt; o.vx *= 1 - dt*2; o.vy += (14*u - o.vy)*dt*2; o.x += o.vx*dt; o.y = Math.min(H - FLOOR*u, o.y + o.vy*dt); if (o.life < 0) o.done = true;
+      if (!me.hooked && d < mr*1.1 + 9*u){ o.done = true; me.r *= 1.012; me.gulp = Math.min(me.gulp, .3); tone(rand(700,1000), 0, .1, .07); }
+    } else if (o.t > .9) o.done = true;   // 爆炸的水波
+  }
+  if (power.vortex > 0 && !me.hooked) for (const f of fish) if (!f.gone && !f.hooked && canEat(me, f)){   // 漩涡把小鱼吸过来
+    const dx = me.x-f.x, dy = me.y-f.y, q = Math.hypot(dx,dy)*zoom; if (q < 270*u && q > 1){ const v = 250*u*(1.15 - q/(270*u))/zoom*dt/(q/zoom); f.x += dx*v - dy*v*.6; f.y += dy*v + dx*v*.6; } }
+  things = things.filter(o => !o.done); pops = pops.filter(p => { p.y -= 45*u*dt; return (p.life -= dt*1.1) > 0; });
+  return false;
+}
+function boomSound(){
+  tone(75, 0, .7, .22); tone(48, .04, .9, .2); if (!soundOn || !ac) return;
+  const n = ac.sampleRate*.7|0, b = ac.createBuffer(1, n, ac.sampleRate), q = b.getChannelData(0); for (let i = 0; i < n; i++) q[i] = (Math.random()*2-1)*Math.pow(1-i/n, 2.5);
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), v = ac.createGain(); s.buffer = b; f.type = "lowpass"; f.frequency.value = 420; v.gain.value = .3; s.connect(f); f.connect(v); v.connect(ac.destination); s.start();
 }
 
 /* ---------- 声音 ---------- */
@@ -484,6 +620,7 @@ function draw(dt){
   if (shake > 0) g.translate(Math.sin(clock*60)*7*shake, Math.cos(clock*47)*5*shake);
   if (fade < 1 && stage > 0){ water(stage-1); g.globalAlpha = fade; } water(stage); g.globalAlpha = 1;
   if (state === "play" && fade >= 1 && (ahead += dt) > 2.5){ ahead = -1e9; bed(stage + 1); }   // 提前画好下一片水域
+  thingsBehind();
   const alive = me && state !== "over", all = alive ? [...fish, me] : fish;
   for (const f of all){ const [x,y] = at(f), k = clamp(1 - (H-y)/H, .1, 1); oval(x, H - FLOOR*unit()*.5, f.show*zoom*1.2, f.show*zoom*.14, "rgba(0,0,0," + (.2*k).toFixed(3) + ")"); }   // 沙地上的影子
   const danger = .8 + .2*Math.sin(clock*4);
@@ -493,13 +630,142 @@ function draw(dt){
     place(s.f, 1 - k*.85, [x + (mx-x)*k, y + (by-y)*k]);
   }
   if (alive){
-    const [x,y] = at(me), R = me.show*zoom*(2 + .08*Math.sin(clock*3)); glow(x, y, R, "#fff27a");
+    const [x,y] = at(me), R = me.show*zoom*(2 + .08*Math.sin(clock*3)); glow(x, y, R, "#fff27a"); aura(x, y, me.show*zoom);
     if (safe > 0 && state === "play"){ g.strokeStyle = "rgba(255,255,255," + (.35 + .3*Math.sin(clock*9)).toFixed(3) + ")"; g.lineWidth = 3; g.beginPath(); g.arc(x,y,R*.85,0,7); g.stroke(); }   // 保护泡泡
     place(me);
   }
   for (const p of bits){ const [x,y] = at(p); g.globalAlpha = p.life*.85; oval(x, y, p.s*(.5 + p.life*.5), p.s*(.35 + p.life*.35), p.color, p.spin + clock*3); } g.globalAlpha = 1;
   for (const b of bubbles){ g.strokeStyle = "#ffffff88"; g.lineWidth = 1.1; g.beginPath(); g.arc(b.x,b.y,b.r,0,7); g.stroke(); oval(b.x-b.r*.35, b.y-b.r*.35, b.r*.25, b.r*.2, "#ffffffbb"); }
-  surface();
+  thingsFront(); surface();
+}
+
+/* ---------- 画道具 ----------
+   每个函数都以自己为原点、按 900 像素宽的画面大小来画，说明卡片里也用同一套图。 */
+function grad(x0, y0, r0, r1, ...stops){ const q = g.createRadialGradient(x0,y0,r0,0,0,r1); stops.forEach((c,i) => q.addColorStop(i/(stops.length-1), c)); return q; }
+function drawBoat(side, t){   // 从水下看到的小木船，钓鱼的人坐在船边，脚垂在水里
+  const q = g.createLinearGradient(0,-6,0,36); q.addColorStop(0,"#8a5a31"); q.addColorStop(.6,"#5d3a1f"); q.addColorStop(1,"#2e1c10");
+  g.fillStyle = q; g.beginPath(); g.moveTo(-122,-8); g.quadraticCurveTo(-96,30,-34,35); g.lineTo(40,35); g.quadraticCurveTo(104,30,130,-8); g.closePath(); g.fill();
+  g.strokeStyle = "rgba(20,10,4,.55)"; g.lineWidth = 1.6; for (const [y,a,b] of [[6,-112,119],[16,-99,107],[26,-78,86]]){ g.beginPath(); g.moveTo(a,y); g.quadraticCurveTo(0,y+7,b,y); g.stroke(); }
+  g.strokeStyle = "rgba(255,226,180,.22)"; for (const [y,a,b] of [[8,-110,117],[18,-97,105]]){ g.beginPath(); g.moveTo(a,y); g.quadraticCurveTo(0,y+7,b,y); g.stroke(); }
+  for (const [k,x] of [[0,70],[1,90]]){   // 裤腿和雨靴
+    g.save(); g.translate(x*side,-8); g.rotate(Math.sin(t*1.3 + k*1.4)*.1); g.fillStyle = "#33506e"; g.fillRect(-7,0,14,22);
+    const b = g.createLinearGradient(-9,0,9,0); b.addColorStop(0,"#274a35"); b.addColorStop(.4,"#4f8a63"); b.addColorStop(1,"#1d3727"); g.fillStyle = b; g.beginPath(); g.moveTo(-9,18); g.lineTo(9,18); g.lineTo(9,42); g.quadraticCurveTo(side > 0 ? 25 : 10,44,side > 0 ? 25 : 9,53); g.lineTo(side > 0 ? -9 : -25,53); g.quadraticCurveTo(side > 0 ? -9 : -25,44,-9,42); g.closePath(); g.fill(); g.strokeStyle = "#13241a"; g.lineWidth = 1.4; g.stroke(); g.restore();
+  }
+}
+function drawHook(t, worm){   // 原点在鱼饵上
+  const metal = g.createLinearGradient(-12,0,12,0); metal.addColorStop(0,"#eef3f6"); metal.addColorStop(.5,"#8c99a3"); metal.addColorStop(1,"#4b565f");
+  g.lineCap = "round"; g.lineJoin = "round"; const path = () => { g.beginPath(); g.moveTo(9,-34); g.lineTo(9,-2); g.arc(-1,-2,10,0,Math.PI); g.lineTo(-11,-11); };
+  path(); g.strokeStyle = "#1d252b"; g.lineWidth = 5.4; g.stroke(); path(); g.strokeStyle = metal; g.lineWidth = 3.6; g.stroke(); g.fillStyle = "#cfd8dd"; g.beginPath(); g.moveTo(-11,-17); g.lineTo(-14,-8); g.lineTo(-5,-7); g.fill();
+  g.strokeStyle = "#76828b"; g.lineWidth = 2.4; g.beginPath(); g.arc(9,-38,4,0,7); g.stroke();
+  if (!worm) return;
+  const p = []; for (let i = 0; i <= 12; i++){ const v = i/12; p.push([-11 + 18*v + Math.sin(t*4 + v*5)*2*v, 4 + 9*Math.sin(v*Math.PI) + Math.sin(t*5 + v*6)*4*v + 9*v*v]); }
+  g.strokeStyle = "#7a2f35"; g.lineWidth = 9; smooth(p,false); g.stroke(); g.strokeStyle = "#d9777a"; g.lineWidth = 6.6; smooth(p,false); g.stroke(); g.strokeStyle = "#ffc0b8"; g.lineWidth = 1.8; g.setLineDash([1.5,3]); smooth(p.map(([x,y]) => [x-.8,y-1.4]),false); g.stroke(); g.setLineDash([]);
+}
+function drawMine(t, fuse){
+  const lit = fuse === null ? Math.sin(t*3) > .3 : Math.sin(t*(fuse < .5 ? 60 : 34)) > 0;
+  if (fuse !== null){ const h = g.createRadialGradient(0,0,14,0,0,62); h.addColorStop(0,"#ff3a1ecc"); h.addColorStop(1,"#ff3a1e00"); oval(0,0,62,62,h); }
+  g.save(); g.rotate(Math.sin(t*.7)*.25);
+  g.strokeStyle = "#39424a"; g.lineWidth = 3; for (let i = 0; i < 4; i++){ g.beginPath(); g.ellipse(Math.sin(t*1.5+i)*1.5, 30+i*8, i%2 ? 2.2 : 4, 5, 0, 0, 7); g.stroke(); }
+  for (let i = 0; i < 10; i++){ g.save(); g.rotate(i*Math.PI/5 + .3); const m = g.createLinearGradient(0,-4,0,4); m.addColorStop(0,"#9aa6ad"); m.addColorStop(1,"#30383e"); g.fillStyle = m; g.fillRect(19,-3.4,9,6.8); oval(29,0,3.6,4.2,"#59656d"); g.restore(); }
+  oval(0,0,23,23,grad(-8,-9,2,24,"#8d999f","#4c575e","#1a2025"));
+  g.save(); g.beginPath(); g.arc(0,0,23,0,7); g.clip(); g.strokeStyle = "rgba(10,14,16,.6)"; g.lineWidth = 2; g.beginPath(); g.ellipse(0,0,24,7,.2,0,7); g.stroke();
+  for (let i = 0; i < 34; i++) oval((seeded(i,2)-.5)*44,(seeded(i,3)-.5)*44,.8+2.4*seeded(i,4),.7+1.6*seeded(i,5),i%3 ? "rgba(150,78,34,.42)" : "rgba(0,0,0,.25)"); g.restore();
+  g.restore(); oval(0,-3,7,7,"#20262a"); oval(0,-3,5.2,5.2,lit ? "#ff3b22" : "#6e1a12"); oval(-1.6,-4.8,1.6,1.3,"#ffffffbb");
+}
+function drawClam(open, pearl){   // 原点在壳口
+  const rib = (up) => { const q = g.createLinearGradient(0,up ? -36 : 0,0,up ? 0 : 20); q.addColorStop(0,up ? "#e9b9a8" : "#d59b88"); q.addColorStop(1,up ? "#a5604f" : "#7d4336"); g.fillStyle = q; g.beginPath(); const h = up ? -34 : 19; g.moveTo(-38,0); for (let i = 0; i <= 8; i++){ const a = Math.PI*i/8, r = 1 + (i%2 ? .05 : 0); g.lineTo(-Math.cos(a)*38*r, Math.sin(a)*h*r); } g.closePath(); g.fill(); g.strokeStyle = "rgba(70,28,20,.6)"; g.lineWidth = 1.5; g.stroke(); for (let i = 1; i < 8; i++){ const a = Math.PI*i/8; g.beginPath(); g.moveTo(-34*.2,0); g.lineTo(-Math.cos(a)*37, Math.sin(a)*h*.97); g.stroke(); } };
+  oval(0,17,48,7,"rgba(0,0,0,.25)"); rib(false);
+  if (open > .08){ oval(2,-1,35,3 + open*5,"#6d2f38"); oval(3,0,31,2.5 + open*4,"#e79aa0");
+    if (pearl){ if (open > .4){ const h = g.createRadialGradient(4,-9,2,4,-9,34); h.addColorStop(0,"#ffffffcc"); h.addColorStop(1,"#ffffff00"); oval(4,-9,34,34,h); } g.save(); g.translate(4,-8); oval(0,0,10.5,10.5,grad(-4,-4,1,11,"#ffffff","#f6ecf4","#b9a6c4")); oval(-3.4,-4,2.6,2,"#fff"); g.restore(); } }
+  g.save(); g.translate(-36,0); g.rotate(-open*.95); g.translate(36,0); rib(true); g.restore();
+}
+const JELLY = [["#ff9fd0","#ffe1f0"],["#b59bff","#ece4ff"],["#7fd6ff","#e0f7ff"]];
+function drawJelly(t, tint){
+  const [a,b] = JELLY[tint], squeeze = Math.sin(t*2.2)*.13, w = 30*(1 - squeeze), h = 27*(1 + squeeze); g.lineCap = "round";
+  for (let i = 0; i < 9; i++){ const x0 = (i-4)*w*.21, p = []; for (let k = 0; k <= 8; k++) p.push([x0*(1 + k*.02) + Math.sin(t*2.2 - k*.75 + i*.6)*(1.2 + k*1.1), 2 + k*(8 + (i%3)*1.8)]); g.strokeStyle = a + "aa"; g.lineWidth = 1.5; smooth(p,false); g.stroke(); }
+  for (let i = 0; i < 4; i++){ const x0 = (i-1.5)*8, p = []; for (let k = 0; k <= 6; k++) p.push([x0 + Math.sin(t*2 - k*.8 + i)*(1+k), 1 + k*7.5]); g.strokeStyle = b + "88"; g.lineWidth = 5.5; smooth(p,false); g.stroke(); }
+  const bell = () => { g.beginPath(); g.moveTo(-w,3); g.bezierCurveTo(-w*1.05,-h*1.25,w*1.05,-h*1.25,w,3); for (let i = 0; i < 6; i++){ const x = w - w*2*(i+.5)/6; g.quadraticCurveTo(x, 9, w - w*2*(i+1)/6, 3); } g.closePath(); };
+  const q = g.createRadialGradient(-w*.2,-h*.6,2,0,-h*.2,w*1.15); q.addColorStop(0,b + "ee"); q.addColorStop(.6,a + "99"); q.addColorStop(1,a + "dd"); bell(); g.fillStyle = q; g.fill(); g.strokeStyle = b + "cc"; g.lineWidth = 1.4; g.stroke();
+  for (let i = -1; i < 2; i++){ g.strokeStyle = "#ffffff66"; g.lineWidth = 2; g.beginPath(); g.ellipse(i*8,-h*.35,4,6,0,0,7); g.stroke(); } oval(-w*.4,-h*.66,w*.2,h*.09,"#ffffff99",-.5);
+}
+function drawGift(kind, t, plain){   // 泡泡里的礼物
+  g.save(); g.lineCap = g.lineJoin = "round";
+  if (kind === "heart"){ const path = () => { g.beginPath(); g.moveTo(0,15); g.bezierCurveTo(-24,-1,-15,-18,0,-7); g.bezierCurveTo(15,-18,24,-1,0,15); g.closePath(); }; g.scale(1 + .06*Math.sin(t*5), 1 + .06*Math.sin(t*5)); path(); g.fillStyle = grad(-5,-7,1,22,"#ff9aa6","#ec2f49","#9c0f27"); g.fill(); oval(-6.5,-7,3.6,2.4,"#ffffffbb",-.6); }
+  if (kind === "star"){ g.rotate(t*.5); const p = []; for (let i = 0; i < 10; i++){ const a = i*Math.PI/5 - Math.PI/2, r = i%2 ? 7.5 : 23; p.push([Math.cos(a)*r, Math.sin(a)*r]); } g.beginPath(); p.forEach(q => g.lineTo(...q)); g.closePath(); g.strokeStyle = "#c97a08"; g.lineWidth = 6; g.stroke(); g.fillStyle = grad(0,0,1,20,"#fff3a6","#ffc62e","#f09a12"); g.fill(); g.strokeStyle = "#ffcb3a"; g.lineWidth = 3; g.stroke(); for (let i = 0; i < 5; i++) for (const r of [4,8,12]){ const a = i*Math.PI*2/5 - Math.PI/2; oval(Math.cos(a)*r, Math.sin(a)*r, 1.3, 1.3, "#fff8d0"); } }
+  if (kind === "shield"){ g.beginPath(); g.moveTo(0,-17); g.quadraticCurveTo(8,-12,15,-12); g.quadraticCurveTo(16,8,0,18); g.quadraticCurveTo(-16,8,-15,-12); g.quadraticCurveTo(-8,-12,0,-17); g.closePath(); g.fillStyle = grad(-5,-7,1,24,"#c9ecff","#3f9be6","#155a9e"); g.fill(); g.strokeStyle = "#eaf7ff"; g.lineWidth = 2.6; g.stroke(); g.strokeStyle = "#ffffff99"; g.lineWidth = 2; g.beginPath(); g.moveTo(0,-11); g.lineTo(0,12); g.moveTo(-9,-3); g.lineTo(9,-3); g.stroke(); }
+  if (kind === "vortex"){ g.rotate(-t*2.4); for (const [c,w] of [["#0f7f9d",7],["#c8f8ff",3.6]]) for (let j = 0; j < 3; j++){ g.strokeStyle = c; g.lineWidth = w; g.beginPath(); for (let k = 0; k <= 14; k++){ const a = j*Math.PI*2/3 + k*.2, r = 2 + k*1.15; g.lineTo(Math.cos(a)*r, Math.sin(a)*r); } g.stroke(); } }
+  if (kind === "ice"){ g.rotate(t*.4); for (const [c,w] of [["#3b8fc4",5],["#f2fcff",2.6]]){ g.strokeStyle = c; g.lineWidth = w; for (let i = 0; i < 6; i++){ g.save(); g.rotate(i*Math.PI/3); g.beginPath(); g.moveTo(0,0); g.lineTo(0,-17); g.moveTo(0,-9); g.lineTo(-5,-14); g.moveTo(0,-9); g.lineTo(5,-14); g.stroke(); g.restore(); } } }
+  g.restore(); if (plain) return;
+  const q = g.createRadialGradient(-8,-10,4,0,0,27); q.addColorStop(0,"#ffffff22"); q.addColorStop(.75,"#ffffff10"); q.addColorStop(.92,"#bdf3ff66"); q.addColorStop(1,"#ffffffaa"); oval(0,0,27,27,q);
+  g.strokeStyle = "#ffffffcc"; g.lineWidth = 1.6; g.beginPath(); g.arc(0,0,27,0,7); g.stroke(); oval(-11,-14,7,4,"#ffffffcc",-.7); oval(12,15,3,1.8,"#ffffff99",-.7);
+}
+function drawFood(t){ g.save(); g.rotate(t*1.5); oval(0,0,12,12,"#ffdf7033"); oval(0,0,6.5,5,"#8a4a22"); oval(-1,-1,5,3.6,"#d98a4a"); oval(-2,-2,1.8,1.2,"#ffe0b0"); g.restore(); }
+function drawBoom(t){
+  const v = t/.9, e = 1 - Math.pow(1-v,3), R = BLAST*e; g.save(); g.globalAlpha = 1 - v*v*v;
+  const q = g.createRadialGradient(0,0,0,0,0,R*.85+1); q.addColorStop(0,"#fffbe0"); q.addColorStop(.35,"#ffd25acc"); q.addColorStop(.7,"#ff7a2a66"); q.addColorStop(1,"#ff7a2a00"); oval(0,0,R*.85,R*.85,q);
+  g.strokeStyle = "#ffffff"; g.lineWidth = 9*(1-v)+1; g.beginPath(); g.arc(0,0,R,0,7); g.stroke(); g.lineWidth = 3*(1-v)+.5; g.beginPath(); g.arc(0,0,R*.72,0,7); g.stroke(); g.restore();
+}
+function put(o, fn, k=1){ const u = unit()*k; g.save(); g.translate(o.x, o.y); g.scale(u,u); fn(); g.restore(); }
+function thingsBehind(){
+  const u = unit();
+  for (const o of things){
+    if (o.type === "clam"){ g.save(); g.globalAlpha = clamp(Math.min(o.t*1.5, o.life*1.5),0,1); put(o, () => drawClam(o.open, o.pearl)); g.restore(); }
+    if (o.type === "hook"){
+      put({ x:o.x - o.side*112*u, y:-(1-o.boat)*70*u + Math.sin(clock*1.2)*2.5*u }, () => drawBoat(o.side, clock));
+      const pull = o.caught === me && me, sway = pull ? Math.sin(clock*45)*3 : Math.sin(o.t*1.1)*9*u, ty = -(1-o.boat)*70*u, ex = o.x + 9*u, ey = o.y - 42*u;
+      if (ey > ty){ g.strokeStyle = pull ? "#ffd0c8" : "#f4fbffcc"; g.lineWidth = pull ? 2.2 : 1.6; g.beginPath(); g.moveTo(ex, ty); g.quadraticCurveTo(ex + sway, (ty+ey)/2, ex, ey); g.stroke(); }
+      if (o.phase !== "come" && o.phase !== "go") put(o, () => drawHook(o.t, !o.caught && o.phase !== "up"));
+    }
+  }
+}
+function thingsFront(){
+  const u = unit();
+  for (const o of things){
+    if (o.type === "jelly") put(o, () => drawJelly(o.t, o.tint), o.size);
+    if (o.type === "food") put(o, () => drawFood(o.t));
+    if (o.type === "mine"){ if (o.fuse !== null){ g.strokeStyle = "rgba(255,90,60,.55)"; g.lineWidth = 2.5; g.setLineDash([10,9]); g.beginPath(); g.arc(o.x,o.y,BLAST*u,0,7); g.stroke(); g.setLineDash([]); } put(o, () => drawMine(o.t, o.fuse)); }   // 虚线圈是爆炸范围
+    if (o.type === "gift") put(o, () => drawGift(o.kind, o.t));
+    if (o.type === "boom") put(o, () => drawBoom(o.t));
+  }
+  if (power.ice > 0){ g.fillStyle = "rgba(205,240,255," + (.2*Math.min(1,power.ice)).toFixed(3) + ")"; g.fillRect(0,0,W,H); }
+  if (!me || state === "over") return;
+  if (me.hooked){   // 晃一晃：左右箭头，圈满了就挣脱
+    const [x,y] = at(me), R = me.show*zoom*1.7 + 12*u, s = Math.sin(clock*9)*7*u; g.lineCap = "round";
+    g.strokeStyle = "#00000055"; g.lineWidth = 11*u; g.beginPath(); g.arc(x,y,R,0,7); g.stroke(); g.strokeStyle = "#7dff8a"; g.lineWidth = 8*u; g.beginPath(); g.arc(x,y,R,-Math.PI/2,-Math.PI/2 + Math.PI*2*Math.min(1,fight)); g.stroke();
+    for (const q of [-1,1]){ const ax = x + q*(R + 30*u) + s; g.fillStyle = "#fff"; g.strokeStyle = "#0a4a6e"; g.lineWidth = 4*u; g.beginPath(); g.moveTo(ax + q*20*u, y); g.lineTo(ax - q*8*u, y - 19*u); g.lineTo(ax - q*8*u, y + 19*u); g.closePath(); g.stroke(); g.fill(); }
+  }
+  let i = 0; for (const k of ["star","vortex","ice"]) if (power[k] > 0){   // 左上角：还剩多少时间
+    const o = { x:(44 + i++*70)*u, y:52*u }; put(o, () => { oval(0,0,29,29,"#063a5c99"); drawGift(k, clock, true); g.strokeStyle = "#ffffff55"; g.lineWidth = 5; g.beginPath(); g.arc(0,0,29,0,7); g.stroke(); g.strokeStyle = "#ffe14a"; g.beginPath(); g.arc(0,0,29,-Math.PI/2,-Math.PI/2 + Math.PI*2*power[k]/POWERS[k]); g.stroke(); });
+  }
+  g.textAlign = "center"; g.lineJoin = "round"; for (const p of pops){ g.globalAlpha = Math.min(1, p.life*1.6); g.font = `bold ${Math.round(38*u)}px sans-serif`; g.strokeStyle = "#0a4a6e"; g.lineWidth = 7*u; g.strokeText(p.text, p.x, p.y); g.fillStyle = "#ffe14a"; g.fillText(p.text, p.x, p.y); } g.globalAlpha = 1;
+}
+function aura(x, y, r){   // 主角身后的特效
+  if (power.star > 0){ g.save(); g.translate(x,y); g.rotate(clock*1.2); g.globalAlpha = power.star < 1.5 ? .35 + .35*Math.sin(clock*18) : .8; for (let i = 0; i < 12; i++){ g.rotate(Math.PI/6); const q = g.createLinearGradient(0,0,r*2.5,0); q.addColorStop(0,"#ffe45acc"); q.addColorStop(1,"#ffe45a00"); g.fillStyle = q; g.beginPath(); g.moveTo(r*.5,0); g.lineTo(r*2.5,-r*.22); g.lineTo(r*2.5,r*.22); g.fill(); } g.restore(); }
+  if (power.vortex > 0){ g.save(); g.translate(x,y); g.rotate(-clock*4); g.lineCap = "round"; for (let j = 0; j < 5; j++){ g.rotate(Math.PI*2/5); for (let k = 0; k < 10; k++){ const a = k*.16, R = r*1.2 + k*13*unit(); g.strokeStyle = `rgba(220,250,255,${(.6*(1-k/10)).toFixed(2)})`; g.lineWidth = 3.5; g.beginPath(); g.arc(0,0,R,a,a+.2); g.stroke(); } } g.restore(); }
+  if (me.stun > 0){ g.strokeStyle = "#f3e2ff"; g.lineWidth = 2.5; for (let i = 0; i < 5; i++){ const a = i*1.26 + Math.floor(clock*14); g.beginPath(); for (let k = 0; k < 5; k++) g.lineTo(x + Math.cos(a + (k%2)*.22)*r*(.7+k*.22), y + Math.sin(a + (k%2)*.22)*r*(.6+k*.2)); g.stroke(); } }
+}
+const GUIDE = [
+  ["hook","人放下的鱼钩","被钩住就快快晃动鼠标或手指。大鱼也会上钩！"],
+  ["mine","水雷","轻轻一碰就会漂走，然后爆炸。把它顶向大鱼！"],
+  ["jelly","水母","碰到会麻一下。"],
+  ["clam","贝壳","张开时去吃珍珠，会长大一截。"],
+  ["star","金海星","几秒钟内什么鱼都能吃。"],
+  ["shield","盾牌","一段时间不会受伤。"],
+  ["vortex","漩涡","把小鱼吸到嘴边。"],
+  ["ice","冰花","别的鱼都变慢。"],
+  ["heart","爱心","补一颗心。"]
+];
+function icon(kind){
+  const c = document.createElement("canvas"), old = g; c.width = c.height = 144; c.style.cssText = "position:static;width:72px;height:72px;flex:none;border-radius:16px;background:linear-gradient(#5fc4e0,#1b6f9e)"; g = c.getContext("2d"); g.translate(72,72); g.scale(2,2);
+  if (kind === "hook"){ g.translate(0,8); g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(9,-60); g.lineTo(9,-42); g.stroke(); drawHook(0,true); }
+  else if (kind === "mine"){ g.scale(.85,.85); drawMine(1,null); } else if (kind === "jelly"){ g.translate(0,-8); g.scale(.68,.68); drawJelly(1,1); }
+  else if (kind === "clam"){ g.translate(3,14); g.scale(.62,.62); drawClam(1,true); } else { g.scale(1.1,1.1); drawGift(kind,0); }
+  g = old; return c;
+}
+function guide(back){
+  show("玩法", "", [["返回", back]]); const p = $("card").querySelector("p"), box = document.createElement("div"); box.id = "guide";
+  for (const [kind, name, text] of GUIDE){ const row = document.createElement("div"), t = document.createElement("div"), b = document.createElement("b"); b.textContent = name; t.append(b, document.createElement("br"), text); row.append(icon(kind), t); box.appendChild(row); }
+  p.replaceWith(box); $("card").scrollTop = 0;
 }
 
 /* ---------- 成绩记录 ---------- */
@@ -602,20 +868,20 @@ function finish(title){
   $("card").querySelector("p").after(input);
 }
 function menu(){
-  state = "menu"; me = null; level = 1; lives = 3; stage = 0; fade = 1; shake = 0; fish = []; swallowed = []; bits = []; zoom = wantZoom();
+  state = "menu"; me = null; level = 1; lives = 3; stage = 0; fade = 1; shake = 0; fish = []; swallowed = []; bits = []; resetThings(); zoom = wantZoom();
   for (let i = 0; i < 40 && fish.length < 16; i++) spawn(true);
   hud();
-  show("小鱼长大记", "小鱼会跟着你的鼠标或手指游。\n吃掉比自己小的鱼会长大，\n躲开身后有红光的大鱼。\n别的鱼吃了鱼也会长大！\n长大了就搬去更大的水域。",
-    [["开始", newGame], ["🏆 成绩记录", () => showScores("top", [["返回", menu]]), "alt"]]);
+  show("小鱼长大记", "小鱼会跟着你的鼠标或手指游。\n吃掉比自己小的鱼会长大，\n躲开身后有红光的大鱼。\n别的鱼吃了鱼也会长大！\n小心鱼钩和水雷，泡泡里有礼物。",
+    [["开始", newGame], ["❓ 玩法", () => guide(menu), "alt"], ["🏆 成绩记录", () => showScores("top", [["返回", menu]]), "alt"]]);
 }
-function pause(){
-  if (state !== "play") return;
+function pause(){ if (state === "play") pauseCard(); }
+function pauseCard(){
   state = "pause"; keys.clear();
-  show("暂停中", "", [["继续", resume], ["结束并记录成绩", () => finish("这局结束"), "alt"]]);
+  show("暂停中", "", [["继续", resume], ["❓ 玩法", () => guide(pauseCard), "alt"], ["结束并记录成绩", () => finish("这局结束"), "alt"]]);
 }
 function resume(){ if (state === "pause"){ state = "play"; safe = Math.max(safe, 1.5); $("overlay").hidden = true; } }
 const point = e => {   // 用手指时，小鱼停在手指上方一点，不会被挡住
-  const r = cv.getBoundingClientRect(); aim = { x:e.clientX-r.left, y:e.clientY-r.top - (e.pointerType === "touch" ? 55 : 0) }; keys.clear();
+  const r = cv.getBoundingClientRect(), was = aim; aim = { x:e.clientX-r.left, y:e.clientY-r.top - (e.pointerType === "touch" ? 55 : 0) }; keys.clear(); if (was) tug(Math.hypot(aim.x-was.x, aim.y-was.y));
 };
 addEventListener("pointermove", e => { if (state === "play") point(e); });
 cv.addEventListener("pointerdown", point);
@@ -624,7 +890,7 @@ $("sound").onclick = () => { soundOn = !soundOn; $("sound").textContent = soundO
 document.querySelectorAll("header button").forEach(b => b.addEventListener("click", () => b.blur()));
 addEventListener("keydown", e => {
   if (state !== "play") return;
-  if (e.key.startsWith("Arrow")){ e.preventDefault(); keys.add(e.key); aim = null; }
+  if (e.key.startsWith("Arrow")){ e.preventDefault(); if (!e.repeat) tug(150); keys.add(e.key); aim = null; }
   else if (e.key === " " || e.key === "Escape"){ e.preventDefault(); if (!e.repeat) pause(); }
 });
 addEventListener("keyup", e => { keys.delete(e.key); });
