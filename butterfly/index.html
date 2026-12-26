@@ -43,7 +43,6 @@ main{flex:1;position:relative;min-height:0}
   <span class="stat" style="font-size:24px">第 <b id="level">1</b> 关</span>
   <div id="timebar"><div id="timefill"></div></div>
   <span class="stat"><b id="time">0</b> 秒</span>
-  <span class="stat" id="windBox" hidden>风向 <b id="wind" style="font-size:26px">↓</b></span>
   <span class="stat box score">分数 <b id="score">0</b></span>
   <span class="stat">最高 <b id="best">0</b></span>
   <button id="hint">💡 提示 <b id="hints">3</b></button>
@@ -588,18 +587,17 @@ const LEVELS = [
   { map:SHAPE.boat, kinds:19, time:170, fall:"right", cocoons:12, name:"帆船（向右靠拢）" },
   { map:SHAPE.snow, kinds:20, time:200, fall:"", cocoons:14, name:"雪花" },
   { map:SHAPE.cat, kinds:20, time:240, fall:"up", cocoons:16, name:"小猫（向上靠拢）" },
-  { map:SHAPE.rect(14,8), kinds:18, time:300, fall:["down","left","up","right"], cocoons:0, name:"四季风", intro:"wind" },
-  { map:SHAPE.clover, kinds:20, time:200, fall:["down","left","up","right"], cocoons:0, name:"四叶草" },
-  { map:SHAPE.river, kinds:21, time:250, fall:["down","left","up","right"], cocoons:0, name:"九曲河" },
-  { map:SHAPE.tree, kinds:21, time:190, fall:["down","left","up","right"], cocoons:12, name:"大树" },
+  { map:SHAPE.rect(14,8), kinds:18, time:300, fall:"", cocoons:0, name:"四季花园" },
+  { map:SHAPE.clover, kinds:20, time:200, fall:"", cocoons:0, name:"四叶草" },
+  { map:SHAPE.river, kinds:21, time:250, fall:"", cocoons:0, name:"九曲河" },
+  { map:SHAPE.tree, kinds:21, time:190, fall:"", cocoons:12, name:"大树" },
   { map:SHAPE.maze, kinds:22, time:260, fall:"", cocoons:14, name:"石头迷宫" },
-  { map:SHAPE.sun, kinds:22, time:200, fall:["down","left","up","right"], cocoons:16, name:"太阳花" },
-  { map:SHAPE.gems, kinds:23, time:280, fall:["down","left","up","right"], cocoons:0, name:"宝石阵" },
-  { map:SHAPE.rect(14,8), kinds:24, time:300, fall:["down","left","up","right"], cocoons:22, name:"百蝶齐飞（大结局）" }
+  { map:SHAPE.sun, kinds:22, time:200, fall:"", cocoons:16, name:"太阳花" },
+  { map:SHAPE.gems, kinds:23, time:280, fall:"", cocoons:0, name:"宝石阵" },
+  { map:SHAPE.rect(14,8), kinds:24, time:300, fall:"", cocoons:22, name:"百蝶齐飞（大结局）" }
 ];
 let MASK;
 let G, C, R, level = 0, score = 0, levelStartScore = 0, sel = null, hintPair = null, path = null, flyers = [];
-let wind = 0;
 let timeLeft = 0, state = "menu", hints = 3, shuffles = 3, combo = 0, lastMatch = 0;
 let cw = 40, ch = 56, ox = 0, oy = 0;
 const OPEN_ALL = true;   // true：全部关卡可选；false：过一关解锁下一关（进度照常保存）
@@ -675,9 +673,8 @@ function ensureMove(){
   occupied().forEach(([x,y]) => hatch(G[y][x]));
   if (!findMove()) reshuffle();
 }
-const fallNow = () => { const f = LEVELS[level].fall; return Array.isArray(f) ? f[wind % f.length] : f; };
 function applyFall(){
-  const f = fallNow(); wind++;
+  const f = LEVELS[level].fall;
   if (!f) return;
   const squeeze = (cells, mode) => {   // 石头不动，把一行分成几段，各段分别靠拢
     let part = [];
@@ -723,8 +720,7 @@ function drawnAt(t, to, now){ // 蝴蝶此刻应画在哪一格（可以是小�
 // 第一次遇到新玩法时先说明，看完再开始计时
 const INTRO = {
   stone:["石头", () => STONE, "石头搬不动，连线也穿不过去，<br>要绕着石头走。"],
-  cocoon:["茧", () => COCOON, "茧里藏着蝴蝶，暂时不能点。<br>在它旁边配对成功，它就会孵化出来。"],
-  wind:["变化的风", () => null, "每配对一次，风向就会变，<br>蝴蝶跟着风向靠拢。<br>上面的箭头是下一次的风向。"]
+  cocoon:["茧", () => COCOON, "茧里藏着蝴蝶，暂时不能点。<br>在它旁边配对成功，它就会孵化出来。"]
 };
 const introSeen = new Set();
 function startLevel(){
@@ -733,8 +729,8 @@ function startLevel(){
     introSeen.add(L.intro);
     const [name, pic, text] = INTRO[L.intro];
     state = "over";
-    show(`<h1>新玩法：${name}</h1>${pic() ? '<canvas id="introPic" width="240" height="240" style="width:120px;height:120px"></canvas>' : '<p style="font-size:44px;letter-spacing:10px">↓←↑→</p>'}<p style="font-size:20px">${text}</p>`, [["开始", startLevel]]);
-    if (pic()) $("introPic").getContext("2d").drawImage(pic(), 0, 0, 240, 240);
+    show(`<h1>新玩法：${name}</h1><canvas id="introPic" width="240" height="240" style="width:120px;height:120px"></canvas><p style="font-size:20px">${text}</p>`, [["开始", startLevel]]);
+    $("introPic").getContext("2d").drawImage(pic(), 0, 0, 240, 240);
     return;
   }
   MASK = L.map; R = MASK.length; C = MASK[0].length;
@@ -745,7 +741,7 @@ function startLevel(){
   G = Array.from({length:R+2}, () => Array(C+2).fill(null));
   for (let y = 1; y <= R; y++) for (let x = 1; x <= C; x++) if (inShape(x,y)) G[y][x] = MASK[y-1][x-1] === "o" ? { stone:true } : tiles.pop();
   mix(occupied()).slice(0, L.cocoons || 0).forEach(([x,y]) => G[y][x].cocoon = true);
-  wind = 0; ensureMove();
+  ensureMove();
   sel = hintPair = path = null; flyers = []; pops = []; combo = 0; lastMatch = 0;
   hints = 3; shuffles = 3; timeLeft = L.time; levelStartScore = score;
   state = "play"; $("overlay").classList.add("hide");
@@ -1005,8 +1001,6 @@ function hud(){
   $("level").textContent = level+1; $("score").textContent = score; $("best").textContent = best;
   $("hints").textContent = hints; $("shuffles").textContent = shuffles;
   $("time").textContent = Math.ceil(timeLeft);
-  $("windBox").hidden = !Array.isArray(LEVELS[level].fall);
-  $("wind").textContent = { down:"↓", left:"←", up:"↑", right:"→" }[fallNow()] || "";
   const k = timeLeft / LEVELS[level].time;
   $("timefill").style.width = Math.max(0, Math.min(1,k))*100 + "%";
   $("timefill").style.background = k < .2 ? "#e5533d" : k < .45 ? "#f0b429" : "#5cbf6a";
