@@ -76,6 +76,7 @@ main{flex:1;position:relative;min-height:0}
     <div id="ginfo"><canvas id="gpic" width="276" height="207"></canvas><div><b id="gname"></b><span id="gfact"></span></div></div>
   </div>
   <div id="gbar">
+    <button id="gflock" style="background:linear-gradient(#ffd0e6,#e773ad);color:#5a1238">✨ 群舞</button>
     <button id="gbook">📖 图鉴</button>
     <button id="gnight">🌙 夜晚</button>
     <button id="ghelp">❓ 玩法</button>
@@ -88,6 +89,7 @@ main{flex:1;position:relative;min-height:0}
     <p>🌼 <b>点花</b>：花蜜引来附近的蝴蝶</p>
     <p>🌱 <b>点草地</b>：种一朵新花，下次来还在</p>
     <p>🖐 <b>鼠标停住不动</b>（手机上按住不放）：<br>蝴蝶会停到您手边</p>
+    <p>✨ <b>群舞</b>：一大群蝴蝶飞来，跟着您的手走；<br>点一下，散开又聚拢</p>
     <button id="ghelpClose">开始</button></div></div>
 </div>
 
@@ -1378,7 +1380,7 @@ const garden = (() => {
     const v = $("gview"); W = v.clientWidth; H = v.clientHeight; dpr = Math.min(2, devicePixelRatio||1);
     U = clamp(Math.min(W,H)/6.4, 54, 118); cv.width = W*dpr; cv.height = H*dpr;
     day = scene(false); dark = null; bedDirty = true;   // 夜景用到时再画
-    for (const b of flies){ if (b.mode === "rest") Object.assign(b, seat(b)); else { b.x = clamp(b.x,0,W); b.y = clamp(b.y,0,H); if (b.point) b.point = { x:clamp(b.point.x,U,W-U), y:clamp(b.point.y,U,H-U) }; } }
+    for (const b of flies){ if (b.mode === "flock") continue; if (b.mode === "rest") Object.assign(b, seat(b)); else { b.x = clamp(b.x,0,W); b.y = clamp(b.y,0,H); if (b.point) b.point = { x:clamp(b.point.x,U,W-U), y:clamp(b.point.y,U,H-U) }; } }
   }
   function drawFlower(q, f, grow){
     const p = at(f), k = U*TALL*p.s*grow; if (k < 1) return;
@@ -1418,6 +1420,7 @@ const garden = (() => {
   function letGo(){ const b = flies.find(o => o.hand); if (b) goFlower(b); hand.rest = 5; hand.still = 0; }
 
   function tap(x, y){
+    if (flocking){ scatter(x,y); return "scatter"; }
     // 蝴蝶 → 花 → 草地或天空
     const b = flies.filter(o => Math.hypot(o.x-x, o.y-y) < Math.max(26, span(o)*.8)).sort((p,q) => Math.hypot(p.x-x,p.y-y) - Math.hypot(q.x-x,q.y-y))[0];
     if (b){ info(b.id); chime(b.id); sparkle(b.x,b.y); b.big = 1.35; b.away = .9; flutter(.8,.25,900); return "fly"; }
@@ -1442,16 +1445,128 @@ const garden = (() => {
     return "sky";
   }
   // 从图鉴里请出一只
-  function call(id){ const b = flies[id]; if (b.hand) hand.rest = 5; goPoint(b, W/2, Math.max(H*.36, 130 + U), 7, 2.3); info(id); chime(id); }
+  function call(id){ endFlock(); const b = flies[id]; if (b.hand) hand.rest = 5; goPoint(b, W/2, Math.max(H*.36, 130 + U), 7, 2.3); info(id); chime(id); }
+
+  /* ---------- 群舞：每只只看身边的同伴（不相撞、同方向、不掉队），再加上重力、升力和空气阻力 ---------- */
+  const FLOCK = { near:1.9, gap:1.05, cruise:.95, slow:.45, fast:1.4, force:2.6, lift:2.2 };   // 长度单位是 U
+  let flock = [], flocking = false, flockT = 0, startle = 0, lagging = 0, dust = [], tiny = null, halo, mote, dustDue = 0;
+  function flockSprites(){
+    if (tiny) return;
+    const small = (src,w,h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const q = c.getContext("2d"); q.imageSmoothingQuality = "high"; q.drawImage(src,0,0,w,h); return c; };
+    tiny = { wings:wings.map(w => small(w,100,140)), body:small(body,55,140) };
+    const glow = (r,c0,c1) => sprite(r*2,r*2,q => { const gr = q.createRadialGradient(r,r,0,r,r,r); gr.addColorStop(0,c0); gr.addColorStop(1,c1); q.fillStyle = gr; q.fillRect(0,0,r*2,r*2); });
+    halo = glow(20,"rgba(225,235,255,.42)","rgba(225,235,255,0)"); mote = glow(8,"rgba(255,248,196,1)","rgba(255,240,150,0)");
+  }
+  // 颜色相近的更愿意靠在一起，飞起来像一条条彩带：0 橙黄 1 红粉 2 蓝紫 3 黑白绿
+  const TONE = [0,2,0,1,1,3,3,2,2,3,1,0,0,0,3,3,3,1,0,3,1,0,2,1];
+  const depth = z => 1.18 - .68*clamp(z,0,1);                       // 近处大、远处小
+  function startFlock(){
+    if (flocking) return;
+    flocking = true; flockT = 0; startle = 0; lagging = 0; flockSprites(); info(-1);
+    // 花上的 24 只先后起飞，其余从两边和树林后面飞来
+    flies.forEach(b => {
+      Object.assign(b, { mode:"flock", flower:null, point:null, hand:false, away:0, big:1 });
+      flock = flock.filter(m => m.home !== b);
+      flock.push({ id:b.id, home:b, x:b.x, y:b.y, z:any(.1,.6), vx:b.vx, vy:b.vy, vz:0, k:b.k, size:span(b), wait:any(0,2.6), orbit:.5+TONE[b.id]*.62+any(-.25,.25), beat:b.beat, open:b.open, turn:b.tilt, bank:0 });
+    });
+    flock.forEach(m => m.leaving = false);
+    const total = Math.round(clamp(1.55*W*H/(U*U), 70, 130));
+    for (let i = flock.length; i < total; i++){
+      const side = i%3, z = any(.1,1), x = side === 0 ? -U*any(.5,3) : side === 1 ? W + U*any(.5,3) : any(.1,.9)*W, y = side === 2 ? -U*any(.5,2) : any(.1,.6)*H;
+      flock.push({ id:i%SPECIES.length, home:null, x, y, z, vx:side === 0 ? U : side === 1 ? -U : 0, vy:side === 2 ? U*.6 : 0, vz:0, k:any(.85,1.12), size:0, wait:any(0,3), orbit:0, beat:any(0,6), open:.8, turn:side === 0 ? 1.57 : side === 1 ? -1.57 : 3.1, bank:0 });
+    }
+    [523,659,784,1047,1319].forEach((f,i) => tone(f, i*.16, .9, .06)); for (let i = 0; i < 9; i++) flutter(.1+i*.16, .16, 800+(i%3)*250);
+    labels();
+  }
+  function endFlock(now=false){
+    if (!flocking && !flock.length) return;
+    flocking = false;
+    for (const m of flock) if (m.home){
+      const b = m.home; Object.assign(b, { x:clamp(m.x,0,W), y:clamp(m.y,0,H), vx:m.vx, vy:m.vy, tilt:Math.atan2(Math.sin(m.turn),Math.cos(m.turn)), beat:m.beat, open:m.open, grow:m.size/(U*.52*b.k) || .5 }); goFlower(b);
+    } else m.leaving = true;
+    // 每只分到自己的花
+    const spots = mix([...flowers]); flies.forEach((b,i) => { b.flower = spots[i%spots.length]; b.slot = i < spots.length ? 0 : any(.1,6.2); });
+    flock = now ? [] : flock.filter(m => !m.home); if (now) dust = [];
+    labels();
+  }
+  function scatter(x, y){                                             // 轻轻吓一跳，散开又聚拢
+    startle = 1.7;
+    for (const m of flock){ const dx = m.x-x, dy = m.y-y, d = Math.hypot(dx,dy)||1, p = Math.max(0, 1-d/(U*4.5))*2.3*U; m.vx += dx/d*p; m.vy += dy/d*p; m.vz += any(-.4,.4)*p/U; }
+    sparkle(x,y); [784,988,1175].forEach((f,i) => tone(f,i*.08,.6,.06)); for (let i = 0; i < 5; i++) flutter(i*.09,.2,900+(i%2)*400);
+  }
+  function stepFlock(dt){
+    flockT += dt; startle = Math.max(0, startle-dt);
+    const F = FLOCK, near = F.near*U, gap = F.gap*U, Z = U*2.2, led = hand.on && flocking;
+    // 领路点：跟着手；没有手时自己慢慢绕
+    const lx = led ? hand.x : W*(.5+.29*Math.sin(flockT*.17)), ly = led ? hand.y : H*(.38+.17*Math.sin(flockT*.26+1)), lz = .5+.36*Math.sin(flockT*.13);
+    const swirl = Math.sin(flockT*.11+.9), wide = Math.min(1, W/U/9);
+    for (const m of flock){
+      if (!m.orbit) m.orbit = .45 + TONE[m.id]*.66 + any(-.25,.25);          // 不同颜色绕不同的圈
+      if (m.wait > 0){ m.wait -= dt; m.beat += dt*1.15; m.open += (.72+.28*Math.cos(m.beat)-m.open)*Math.min(1,dt*3); m.ax = m.ay = m.az = 0; continue; }
+      let n = 0, sx = 0, sy = 0, sz = 0, px = 0, py = 0, pz = 0, ux = 0, uy = 0, uz = 0;
+      for (const o of flock){
+        if (o === m || o.wait > 0) continue;
+        const dx = o.x-m.x; if (dx > near || dx < -near) continue; const dy = o.y-m.y; if (dy > near || dy < -near) continue;
+        const dz = (o.z-m.z)*Z, d2 = dx*dx+dy*dy+dz*dz; if (d2 > near*near) continue;
+        const d = Math.sqrt(d2)+.01; n++; const c = TONE[o.id] === TONE[m.id] ? 3.4 : -.5; px += dx*c; py += dy*c; pz += dz*c; ux += o.vx; uy += o.vy; uz += o.vz*Z;
+        if (d < gap){ const p = (1-d/gap)/d; sx -= dx*p; sy -= dy*p; sz -= dz*p; }
+      }
+      let ax = sx*2.6*U, ay = sy*2.6*U, az = sz*2.6*U;                     // 不相撞
+      if (n){ const c = startle ? 0 : .42; ax += (ux/n-m.vx)*.85 + px/n*c; ay += (uy/n-m.vy)*.85 + py/n*c; az += (uz/n-m.vz*Z)*.85 + pz/n*c; }   // 同方向、不掉队
+      if (m.leaving){ ax += (m.x < W/2 ? -1 : 1)*U*1.5; ay -= U*.8; }
+      else {
+        const dx = lx-m.x, dy = ly-m.y, d = Math.hypot(dx,dy)||1, ring = U*m.orbit*wide, pull = clamp((d-ring)/(U*1.5),-.6,1.7)*(startle ? .2 : 1)*U, s = swirl*U*.75*Math.max(0,1-d/(U*6));
+        ax += dx/d*pull - dy/d*s; ay += (dy/d*pull + dx/d*s)*.85; az += (lz-m.z)*Z*.35;
+        if (m.z < .05) az += (.05-m.z)*Z*4; if (m.z > .95) az -= (m.z-.95)*Z*4;
+      }
+      const a = Math.hypot(ax,ay,az), top = F.force*U; if (a > top){ ax *= top/a; ay *= top/a; az *= top/a; }
+      if (!m.leaving){ const e = U*.9; if (m.x < e) ax += (e-m.x)*8; if (m.x > W-e) ax -= (m.x-W+e)*8; if (m.y < e) ay += (e-m.y)*8; if (m.y > H*.86) ay -= (m.y-H*.86)*8; }
+      m.ax = ax; m.ay = ay; m.az = az/Z;
+    }
+    for (const m of flock){
+      const full = U*.3*m.k*depth(m.z); m.size += ((m.wait > 0 && m.home ? m.size : full) - m.size)*Math.min(1, dt*1.3);
+      if (m.wait > 0) continue;
+      m.vx += m.ax*dt; m.vy += m.ay*dt; m.vz += m.az*dt;
+      // 空气阻力把速度带回巡航速度；受惊时可以快一点
+      const v = Math.hypot(m.vx,m.vy)||1, max = (F.fast + startle*.45)*U, want = clamp(v + (F.cruise*U-v)*Math.min(1,dt*.7), F.slow*U*Math.min(1,flockT/2), max);
+      m.vx *= want/v; m.vy *= want/v; m.vz *= 1-Math.min(1,dt*.5);
+      // 爬升时扇得快，下降时张开翅膀滑翔；下扇抬升、上收下沉
+      const climb = clamp(-m.vy/(U*F.cruise),-1,1); m.beat += dt*(9 + 3.5*climb);
+      const bob = Math.cos(m.beat)*F.lift*U/9*(.65+.35*climb);
+      m.x += m.vx*dt; m.y += (m.vy+bob)*dt; m.z = clamp(m.z + m.vz*dt, -.05, 1.05);
+      const glide = Math.max(0,-climb)*.5; m.open += ((.6+.4*Math.sin(m.beat))*(1-glide) + .96*glide - m.open)*Math.min(1,dt*14);
+      let da = Math.atan2(m.vx,-m.vy) - m.turn; da = Math.atan2(Math.sin(da),Math.cos(da)); const w = clamp(da*2.4,-1.7,1.7); m.turn += w*dt; m.bank += (w*.2-m.bank)*Math.min(1,dt*3);   // 转弯时侧身
+    }
+    flock = flock.filter(m => !m.leaving || (m.x > -U && m.x < W+U && m.y > -U));
+    // 翅膀上落下的金粉
+    dustDue += dt*(flocking ? 16 : 0);
+    while (dustDue >= 1){ dustDue--; const m = flock[Math.random()*flock.length|0]; if (m && !m.wait > 0 && dust.length < 60) dust.push({ x:m.x, y:m.y, vx:m.vx*.3, vy:m.vy*.3, t0:t, r:any(.04,.085)*U }); }
+    for (const p of dust){ p.vy += U*.28*dt; p.vx *= 1-dt*.8; p.vy *= 1-dt*.8; p.x += p.vx*dt; p.y += p.vy*dt; }
+    dust = dust.filter(p => t-p.t0 < 2.6);
+  }
+  function drawFlock(){
+    for (const p of dust){ const k = (t-p.t0)/2.6; g.globalAlpha = Math.min(1,k*5)*(1-k)*.85; g.drawImage(mote, p.x-p.r, p.y-p.r, p.r*2, p.r*2); }
+    g.globalAlpha = 1;
+    flock.sort((a,b) => b.z-a.z);
+    for (const m of flock){
+      const s = m.size; if (s < 1) continue;
+      if (night > 0){ g.setTransform(dpr,0,0,dpr,0,0); g.globalAlpha = night; g.drawImage(halo, m.x-s*1.35, m.y-s*1.35, s*2.7, s*2.7); g.globalAlpha = 1; }
+      const c = Math.cos(m.turn), n = Math.sin(m.turn), h = s*1.4, wing = s > 50 ? wings[m.id] : tiny.wings[m.id];
+      for (const e of [1,-1]){ const o = e*clamp(m.open*(1+e*m.bank),.12,1.05)*dpr, l = .9*dpr; g.setTransform(c*o, n*o, -n*l, c*l, m.x*dpr, m.y*dpr); g.drawImage(wing, -s, -h/2, s, h); }
+      g.setTransform(c*dpr, n*dpr, -n*.9*dpr, c*.9*dpr, m.x*dpr, m.y*dpr); g.drawImage(tiny.body, -s*.275, -h/2, s*.55, h);
+    }
+    g.setTransform(dpr,0,0,dpr,0,0);
+  }
 
   function step(dt){
-    t += dt;
+    t += dt; if (flock.length || dust.length) stepFlock(dt);
     night += clamp((wantNight ? 1 : 0) - night, -dt/1.8, dt/1.8);
     // 手停住不动，请来一只
     hand.rest = Math.max(0, hand.rest-dt);
-    if (hand.on){ hand.still += dt; if (hand.still > HAND_WAIT && !hand.rest && !flies.some(b => b.hand)){ const b = nearest(hand.x,hand.y,1)[0]; if (b){ Object.assign(b, { mode:"fly", flower:null, point:null, hand:true, stay:HAND_STAY, big:1.25, ph:any(0,6) }); } } }
+    if (hand.on && !flocking){ hand.still += dt; if (hand.still > HAND_WAIT && !hand.rest && !flies.some(b => b.hand)){ const b = nearest(hand.x,hand.y,1)[0]; if (b){ Object.assign(b, { mode:"fly", flower:null, point:null, hand:true, stay:HAND_STAY, big:1.25, ph:any(0,6) }); } } }
     let flying = flies.filter(b => b.mode === "fly").length;
     for (const b of flies){
+      if (b.mode === "flock") continue;
       b.grow += (b.big - b.grow)*Math.min(1, dt*2.2);
       if (b.away > 0 && (b.away -= dt) <= 0){ if (b.hand) hand.rest = 5; goFlower(b); }
       const p = where(b), dx = p.x-b.x, dy = p.y-b.y, d = Math.hypot(dx,dy);
@@ -1489,22 +1604,25 @@ const garden = (() => {
     if (night > 0) for (let i = 0; i < 16; i++){                       // 萤火虫
       const x = W*((i*.618)%1) + Math.sin(t*.16+i*2)*26, y = horizon() + (H-horizon())*((i*.37)%1)*.9 + Math.cos(t*.13+i)*18, a = night*(.45+.4*Math.sin(t*.8+i*1.7)), r = U*.17, gr = g.createRadialGradient(x,y,0,x,y,r); gr.addColorStop(0,`rgba(240,255,150,${a})`); gr.addColorStop(1,"rgba(240,255,150,0)"); g.fillStyle = gr; g.fillRect(x-r,y-r,r*2,r*2);
     }
-    for (const b of [...flies].sort((p,q) => (p.mode === "fly") - (q.mode === "fly") || p.big - q.big || p.y - q.y)){
+    for (const b of flies.filter(o => o.mode !== "flock").sort((p,q) => (p.mode === "fly") - (q.mode === "fly") || p.big - q.big || p.y - q.y)){
       const s = span(b);
       if (night > 0){ const r = s*1.25, gr = g.createRadialGradient(b.x,b.y,0,b.x,b.y,r); gr.addColorStop(0,`rgba(225,235,255,${.4*night})`); gr.addColorStop(1,"rgba(225,235,255,0)"); g.fillStyle = gr; g.fillRect(b.x-r,b.y-r,r*2,r*2); }
       paintFly(g, b.id, b.x, b.y, s, b.tilt, b.open);
     }
+    if (flock.length || dust.length) drawFlock();
     for (const s of sparks){ const k = (t-s.t0)/1.4, d = U*(.3+.7*k); g.globalAlpha = 1-k; star(g, s.x+Math.cos(s.a)*d, s.y+Math.sin(s.a)*d, U*.1*(1-k*.4), s.c); }
     g.globalAlpha = 1;
   }
   function frame(now){
     if (!on) return;
     const v = $("gview"); if (v.clientWidth !== W || v.clientHeight !== H) size();
+    // 电脑慢时，让一部分蝴蝶先飞走
+    if (flocking && flockT > 5){ lagging += ((now-lastT > 34 ? 1 : 0) - lagging)*.02; if (lagging > .6 && flock.length > 55){ lagging = .2; flock.filter(m => !m.home && !m.leaving).slice(0,20).forEach(m => m.leaving = true); } }
     if (!document.querySelector(".gpanel.on")) step(Math.min(.05, Math.max(0, now-lastT)/1000));
     lastT = now; draw(); raf = requestAnimationFrame(frame);
   }
   const panel = (id, yes) => $(id).classList.toggle("on", yes);
-  const labels = () => { $("gnight").textContent = wantNight ? "☀️ 白天" : "🌙 夜晚"; $("gsound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
+  const labels = () => { $("gflock").textContent = flocking ? "🌼 回到花上" : "✨ 群舞"; $("gnight").textContent = wantNight ? "☀️ 白天" : "🌙 夜晚"; $("gsound").textContent = soundOn ? "🔊 声音开" : "🔇 声音关"; };
   function open(){
     if (on) return;
     on = true; $("garden").classList.add("on"); sprites();
@@ -1520,7 +1638,7 @@ const garden = (() => {
     }
     labels(); lastT = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(frame);
   }
-  function close(){ on = false; cancelAnimationFrame(raf); info(-1); hand.on = false; letGo(); panel("gbookPanel",false); panel("ghelpPanel",false); $("garden").classList.remove("on"); }
+  function close(){ on = false; cancelAnimationFrame(raf); info(-1); hand.on = false; endFlock(true); letGo(); panel("gbookPanel",false); panel("ghelpPanel",false); $("garden").classList.remove("on"); }
 
   const spot = e => { const r = cv.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; };
   cv.addEventListener("pointerdown", e => { if (!e.isPrimary || e.button) return; audio(); const [x,y] = spot(e); press = { x, y, at:performance.now() }; Object.assign(hand, { x, y, on:true, touch:e.pointerType !== "mouse", still:0 }); try { cv.setPointerCapture(e.pointerId); } catch(_){} });
@@ -1528,19 +1646,20 @@ const garden = (() => {
   cv.addEventListener("pointerup", e => {
     if (!e.isPrimary || !press) return; const [x,y] = spot(e), p = press; press = null;
     // 手抖一点、按久一点也算点击；手指按住等蝴蝶时不算
-    const waited = flies.some(b => b.hand) && performance.now()-p.at > HAND_WAIT*1000;
+    const held = performance.now()-p.at, waited = flocking ? e.pointerType !== "mouse" && held > 700 : flies.some(b => b.hand) && held > HAND_WAIT*1000;
     if (Math.hypot(x-p.x,y-p.y) < 24 && !waited) tap(x,y);
     if (e.pointerType !== "mouse"){ hand.on = false; }
   });
   cv.addEventListener("pointercancel", () => { press = null; hand.on = false; });
   cv.addEventListener("pointerleave", e => { if (e.pointerType === "mouse" && !press) hand.on = false; });
   cv.addEventListener("contextmenu", e => e.preventDefault());
+  $("gflock").onclick = () => { audio(); flocking ? endFlock() : startFlock(); };
   $("gbook").onclick = () => panel("gbookPanel", true); $("gbookClose").onclick = () => panel("gbookPanel", false);
   $("ghelp").onclick = () => panel("ghelpPanel", true); $("ghelpClose").onclick = () => { audio(); panel("ghelpPanel", false); };
   $("gnight").onclick = () => { wantNight = !wantNight; try { localStorage.setItem("butterflyNight", wantNight ? 1 : 0); } catch(e){} labels(); };
   $("gsound").onclick = () => { $("sound").onclick(); labels(); };
   $("gback").onclick = close;
-  return { open, close, step, draw, tap, call, size, head, get s(){ return { pond:pond(), flowers, flies, hand, W, H, U, t, shown, night, MAX_FLOWERS }; } };
+  return { open, close, step, draw, tap, call, size, head, get s(){ return { TONE, flock, flocking, dust, pond:pond(), flowers, flies, hand, W, H, U, t, shown, night, MAX_FLOWERS }; } };
 })();
 
 $("exit").onclick = menu;
